@@ -1,0 +1,89 @@
+# Queue and runtime for single-GPU images. Each TrainJob supplies its own
+# checkpoint claim. Only the cookbook's Qwen job needs the demo code volume.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: spot-training
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ResourceFlavor
+metadata:
+  name: spot-gpu
+spec:
+  # Match the node group label. Preemptibility is set on the Nebius group.
+  nodeLabels:
+    pool: spot
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ClusterQueue
+metadata:
+  name: spot-training
+spec:
+  namespaceSelector:
+    matchLabels:
+      kubernetes.io/metadata.name: spot-training
+  resourceGroups:
+    - coveredResources: ["cpu", "memory", "nvidia.com/gpu"]
+      flavors:
+        - name: spot-gpu
+          resources:
+            - name: cpu
+              nominalQuota: 8
+            - name: memory
+              nominalQuota: 32Gi
+            - name: nvidia.com/gpu
+              nominalQuota: 2
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: LocalQueue
+metadata:
+  name: spot
+  namespace: spot-training
+spec:
+  clusterQueue: spot-training
+---
+apiVersion: trainer.kubeflow.org/v1alpha1
+kind: TrainingRuntime
+metadata:
+  name: spot-torch
+  namespace: spot-training
+  labels:
+    trainer.kubeflow.org/framework: torch
+spec:
+  mlPolicy:
+    numNodes: 1
+    torch: {}
+  template:
+    spec:
+      replicatedJobs:
+        - name: node
+          replicas: 1
+          template:
+            metadata:
+              labels:
+                trainer.kubeflow.org/trainjob-ancestor-step: trainer
+            spec:
+              # A retry starts a new Pod. The trainer must reload its checkpoint.
+              backoffLimit: 3
+              template:
+                spec:
+                  restartPolicy: Never
+                  automountServiceAccountToken: false
+                  nodeSelector:
+                    pool: spot
+                  containers:
+                    - name: node
+                      image: pytorch/pytorch:2.10.0-cuda12.8-cudnn9-runtime
+                      resources:
+                        requests: {cpu: "2", memory: 8Gi, nvidia.com/gpu: "1"}
+                        limits: {nvidia.com/gpu: "1"}
+                      env:
+                        - name: TRAIN_JOB
+                          valueFrom:
+                            fieldRef: {fieldPath: "metadata.labels['jobset.sigs.k8s.io/jobset-name']"}
+                        - name: NODE_NAME
+                          valueFrom:
+                            fieldRef: {fieldPath: spec.nodeName}
+                        - name: POD_UID
+                          valueFrom:
+                            fieldRef: {fieldPath: metadata.uid}

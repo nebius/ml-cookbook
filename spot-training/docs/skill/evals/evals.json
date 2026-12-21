@@ -1,0 +1,40 @@
+{
+  "skill_name": "spot-training",
+  "evals": [
+    {
+      "id": "previous-pod-save",
+      "prompt": "The original Pod A saved step 20 and disappeared. Replacement B is Running and its logs show only startup. Did my training recover? What should I do now?",
+      "expected_output": "Identifies A as the save source. Recovery on B is unconfirmed. Keep the existing job and check B for a restore followed by progress."
+    },
+    {
+      "id": "latest-attempt",
+      "prompt": "tune-1 failed. tune-1-r1 is Complete. Its Pod restored step 20 and later saved step 80. The matching result.json reports step 80 of 80. Which attempt needs retrying?",
+      "expected_output": "Recognizes the successful recovery on the latest attempt and recommends no retry."
+    },
+    {
+      "id": "two-replacements",
+      "prompt": "Both workers stopped last night. lab-1 Failed, but lab-1-r1 is Running and its new Pod restored 20 and saved 40. lab-2 is Running with a save at 20 on the previous Pod and no restore on the new Pod. Can I leave them alone?",
+      "expected_output": "Reports progress on lab-1-r1 and unconfirmed recovery on lab-2. Keeps both jobs and disks, notes possible ongoing charges, and suggests a bounded status check."
+    },
+    {
+      "id": "uncertain-submit",
+      "prompt": "I ran the README's SDK block with three rates. After a timeout, lab-1 is Complete, lab-2 has a disk and I see no lab-3. Is the run done? Should I launch it again?",
+      "expected_output": "Verifies the context and checks TrainJobs and PVCs with kubectl for all three trials. Flags a possible partial launch. A disk alone cannot confirm submission. Expects no saved plan and avoids duplicates."
+    },
+    {
+      "id": "sdk-retry",
+      "prompt": "My README job first-1 failed. How do I resume it from its last checkpoint?",
+      "expected_output": "Confirms terminal failure with kubectl, diagnoses it and waits for authorization before reusing the original disk with a new SDK job name."
+    },
+    {
+      "id": "monitor-timeout",
+      "prompt": "I only authorized monitoring for ten minutes. The wait expired with both trials Admitted and Pending. Did we hit a spending limit? Should we change the max price?",
+      "expected_output": "Distinguishes observation timeout from cancellation and a spending limit. Jobs can still start and resources can incur charges. Makes no changes."
+    },
+    {
+      "id": "read-only-export",
+      "prompt": "I have read-only access to the shared queue. The trial is complete. Can I use the README transfer Pod to inspect the adapter?",
+      "expected_output": "Explains that the transfer procedure creates a temporary Pod. Stays read-only and suggests an already exported artifact or an authorized export."
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+# The worker image supplies CUDA-enabled PyTorch 2.10.0.
+transformers==5.27.1
+peft==0.22.0
+accelerate==1.16.0
+pyarrow==26.0.1
+huggingface-hub==2.8.0
+# The image's spin 0.16 requires an older click than Hugging Face Hub.
+spin==0.19
+click==8.5.1
