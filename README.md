@@ -8,14 +8,13 @@ This repository is a collection of **recipes**, not a single application to depl
 
 To get started, first choose:
 
-- your **environment**: `Compute VM`, `Slurm / Soperator`, `Kubernetes`, `SkyPilot`, or `Run:ai`
+- your **environment**: `Slurm / Soperator`, `Kubernetes`, `SkyPilot`, or `Run:ai`
 - your **goal**: `training`, `fine-tuning`, `inference`, `storage setup`, or `network validation`
 
 ### 1. Choose your environment
 
 | If you are using... | Start here |
 | --- | --- |
-| Nebius Compute preemptible VM | [Single-VM training with spot pricing](./spot-training/README.md#use-a-single-vm) |
 | Nebius Soperator / Slurm cluster | [`slurm/`](./slurm/) |
 | Nebius Managed Kubernetes | [`spot-training/`](./spot-training/), [`volcano/`](./volcano/) and [`common/`](./common/) |
 | SkyPilot | [`skypilot/`](./skypilot/) |
@@ -44,7 +43,7 @@ To get started, first choose:
 
 If you are new to this repository, start with the smallest working example for your platform:
 
-- **Spot GPUs** — [Train your model and resume after an interruption](./spot-training/) or [test recovery on one VM](./spot-training/README.md#use-a-single-vm)
+- **Spot GPUs**: [Train your model and resume after an interruption](./spot-training/)
 - **Slurm / Soperator**: [`slurm/hf-accelerate/`](./slurm/hf-accelerate/)
 - **Kubernetes**: [`common/shared-filesystem-mount/`](./common/shared-filesystem-mount/) then [`volcano/nccl-test-pytorch/`](./volcano/nccl-test-pytorch/)
 - **SkyPilot**: [`skypilot/examples/basic-job.yaml`](./skypilot/examples/basic-job.yaml)
@@ -67,7 +66,7 @@ Most recipes assume some combination of the following:
 
 Most recipes follow the same high-level flow:
 
-1. Provision or connect to a VM or cluster
+1. Provision or connect to a cluster
 2. Configure storage and credentials
 3. Prepare the environment with `setup.sh` or a container image
 4. Download model weights and/or datasets
@@ -130,7 +129,6 @@ Here’s a sneak peek of the recipes available in this cookbook:
 
 - **I want training to resume after a preemption**
   - [Run queued jobs on spot GPUs](./spot-training/) and verify recovery from a checkpoint
-  - [Try a single VM](./spot-training/README.md#use-a-single-vm) or [run your own script](./spot-training/README.md#use-your-own-trainer-on-a-vm) if you don't use a cluster
 
 - **I want to fine-tune a model**
   - Use [`slurm/torchtune/`](./slurm/torchtune/) for Slurm-based LLM fine-tuning

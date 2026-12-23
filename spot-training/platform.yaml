@@ -73,7 +73,7 @@ spec:
                     pool: spot
                   containers:
                     - name: node
-                      image: pytorch/pytorch:2.10.0-cuda12.8-cudnn9-runtime
+                      image: pytorch/pytorch:2.15.0-cuda13.2-cudnn9-runtime
                       resources:
                         requests: {cpu: "2", memory: 8Gi, nvidia.com/gpu: "1"}
                         limits: {nvidia.com/gpu: "1"}

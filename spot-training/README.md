@@ -13,8 +13,9 @@ You’ll create a temporary Nebius Managed Kubernetes (MK8s) cluster and use LoR
 [Qwen3.5-2B](https://huggingface.co/Qwen/Qwen3.5-2B) to generate tool calls.
 The training Pod downloads [public examples](https://huggingface.co/datasets/HuggingFaceTB/smoltalk).
 
-**You’ll stop the GPU VM at step 25.** When a GPU becomes available, MK8s reruns
-your command. The trainer restores step 20, repeats five steps and finishes at step 80.
+**You’ll stop the GPU VM at step 25.** Kubernetes starts a new Pod, MK8s adds a GPU node for
+it when one is available, and the Pod reruns your command. The trainer restores step 20,
+repeats five steps and finishes at step 80.
 
 Spot GPUs suit work that can pause and resume, such as fine-tuning, hyperparameter sweeps,
 evaluation and batch jobs. For work that can’t be interrupted, use regular VMs.
@@ -31,8 +32,8 @@ evaluation and batch jobs. For work that can’t be interrupted, use regular VMs
   accepts any price, so a price rise doesn’t stop it. Neither choice reserves a GPU.
 - **A stop gives you 60 seconds.** Nebius sends `SIGTERM`, then
   [stops the VM](https://docs.nebius.com/compute/virtual-machines/preemptible).
-  Network disks keep their data. MK8s brings a stopped node back when price and capacity allow.
-  A standalone VM stays stopped until you start it.
+  MK8s adds a replacement node when price and capacity allow. It’s a new VM, so nothing
+  stored on the old node carries over. Only a separate disk does.
 - **A max price isn’t a budget.** It limits what you pay per GPU-hour, not the total.
   CPU nodes and disks cost money even with zero GPUs. A
   [budget](https://docs.nebius.com/signup-billing/budgets) can alert you, but it doesn’t stop
@@ -57,7 +58,7 @@ You need:
 - The [Nebius CLI](https://docs.nebius.com/cli/install), version 0.12.322 or later.
   Check with `nebius version`. The spot pricing commands are recent, so update an older CLI
   with `nebius update`.
-- Helm 3, kubectl 1.35 or 1.36, jq and Python (tested with 3.12).
+- Helm 3, kubectl 1.35 or 1.36, jq and Python 3.11 or later.
 
 If you already have a CLI profile for this project, use it.
 Otherwise, run `nebius profile create` to sign in and select the project.
@@ -69,7 +70,7 @@ folder. Every later command expects to run there.
 
 ```bash
 cd spot-training
-python -m venv .venv
+python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install kubeflow==0.5.0 kubernetes==35.0.0
 export RUN=first  # Names the job and disk first-1
@@ -151,7 +152,7 @@ nebius mk8s node-image-version search --region "$REGION" --kubernetes-version 1.
 ```
 
 Choose a platform that appears in all three lists. Prices and capacity can change at any time.
-This job needs one GPU with BF16 support, such as NVIDIA H100, H200 or B200.
+This job needs one GPU with BF16 support, such as NVIDIA H100, H200, B200 or B300.
 
 If a command can’t read this data with your permissions,
 [get the spot prices](https://docs.nebius.com/signup-billing/spot-prices) from the website or
@@ -309,6 +310,22 @@ The `runs` folder with your kubeconfig and IDs is then in the wrong place too. M
 guide’s folder, go there and run `export KUBECONFIG="$PWD/runs/$NAME"`. Then run that command
 and the next one again.
 
+### Collect Pod logs (optional)
+
+When a spot VM stops, `kubectl logs` can no longer show what its Pod printed. The
+[Nebius Observability Agent](https://docs.nebius.com/observability/agents/nebius-o11y-agent)
+runs on every node and sends Pod logs to Observability Logs, so you can still read them after
+the node is gone. Install it now if you want to compare both attempts in step 5.
+
+```bash
+helm install nebius-observability-agent \
+  oci://cr.nebius.cloud/observability/public/nebius-observability-agent-helm \
+  --version 1.0.11 --namespace observability --create-namespace
+kubectl -n observability get pods
+```
+
+Expect one `o11y-agent` Pod per node. Each GPU node gets its own when it joins the cluster.
+
 ## 4. Submit one fine-tune
 
 Check that `kubectl config current-context` names your temporary cluster. Then store the
@@ -344,7 +361,7 @@ backend = KubernetesBackendConfig(
 )
 trainer = TrainerClient(backend)
 runtime = trainer.get_runtime("spot-torch")
-image = "pytorch/pytorch:2.10.0-cuda12.8-cudnn9-runtime"
+image = "pytorch/pytorch:2.15.0-cuda13.2-cudnn9-runtime"
 rates = ["0.0001"]
 
 # Install into a temporary environment that reuses the image's CUDA PyTorch.
@@ -398,18 +415,23 @@ PY
 
 ## 5. Stop the GPU VM and watch training resume
 
-### Find your Pod
-
-Kubernetes runs each attempt in a new Pod. The TrainJob and the disk stay the same.
-`TRIAL` is the disk’s name and `JOB` is the TrainJob’s name.
-They match unless you retry a failed job.
+Set the disk name (`TRIAL`) and TrainJob name (`JOB`) once for the first trial.
+They match until you manually retry a failed job on the same disk.
 
 ```bash
 TRIAL="${RUN:?}-1"
 JOB=$TRIAL
-kubectl -n spot-training get trainjobs,pvc -l "sweep=$RUN"
+```
+
+### Find your Pod
+
+Kubernetes runs each attempt in a new Pod. Repeat these commands to find the newest Pod
+for the selected TrainJob.
+
+```bash
+kubectl -n spot-training get trainjobs,pvc -l "sweep=${RUN:?}"
 kubectl -n spot-training get workloads.kueue.x-k8s.io
-kubectl -n spot-training get pods -o wide -l "jobset.sigs.k8s.io/jobset-name=$JOB" --sort-by=.metadata.creationTimestamp
+kubectl -n spot-training get pods -o wide -l "jobset.sigs.k8s.io/jobset-name=${JOB:?}" --sort-by=.metadata.creationTimestamp
 ```
 
 In the workload list, a blank or `False` `ADMITTED` column means the job is still queued.
@@ -459,9 +481,16 @@ If it prints `false`, nothing was stopped. Compare the values above with your ID
 
 ### Confirm recovery
 
-**Don’t resubmit the job.** Kubernetes creates a new Pod for it, and MK8s brings a GPU node
-back when price and capacity allow, even if every GPU node stopped.
-[Find the new Pod](#find-your-pod) and follow its logs.
+**Don’t resubmit the job.** Nothing on the stopped node is needed to resume:
+
+1. Kubernetes evicts the Pod from the stopped node, and the job creates a replacement Pod.
+   That uses one of the three retries.
+2. The new Pod stays `Pending` until MK8s adds a GPU node for it. The node is a new VM. It
+   arrives when price and capacity allow, even if every GPU node stopped.
+3. The checkpoint disk follows the Pod to the new node. The Pod runs the same command, and
+   the trainer restores the last complete checkpoint.
+
+[Find the new Pod](#find-your-pod) and look for these lines in its logs.
 
 ```text
 Restored step 20
@@ -473,13 +502,44 @@ training moved past it. Keep following the logs until training ends, then confir
 `kubectl -n spot-training wait --for=condition=Complete "trainjob/$JOB" --timeout=2m`.
 If the job fails instead, keep the disk. It still holds the last checkpoint.
 
+### See the whole run with Nebius tools
+
+You don’t need a script on your laptop to watch a spot job.
+
+- **Metrics.** In the [console](https://console.nebius.com/), the **Monitoring** tab of the
+  cluster and of each node group shows
+  [node dashboards](https://docs.nebius.com/kubernetes/monitoring) with no setup. Each GPU
+  node is also a VM, and that VM’s **Metrics** tab charts its
+  [GPU utilization and memory](https://docs.nebius.com/compute/monitoring/virtual-machines).
+  Data for a new node appears after 5–10 minutes.
+- **Logs.** If you installed the Observability Agent in step 3, look up the Kubernetes Job
+  that runs your TrainJob’s worker. Its name stays the same across replacement Pods.
+  Query that Job’s logs in this cluster from the time you submitted the TrainJob.
+
+  ```bash
+  START=$(kubectl -n spot-training get "trainjob/${JOB:?}" -o jsonpath='{.metadata.creationTimestamp}')
+  WORKER_JOB=$(kubectl -n spot-training get jobs -l "jobset.sigs.k8s.io/jobset-name=${JOB:?}" \
+    -o jsonpath='{.items[0].metadata.name}')
+  printf -v SELECTOR '{k8s_cluster_id="%s", k8s_namespace_name="spot-training", k8s_job_name="%s"}' \
+    "${CLUSTER_ID:?}" "${WORKER_JOB:?}"
+  nebius logging query "$SELECTOR"' |~ "Saved step|Drill at|Restored step"' \
+    --bucket default --project-id "${PROJECT_ID:?}" --since "${START:?}" --forward \
+    --format "table(timestamp,labels.k8s_pod_name,labels.k8s_node_name,message)"
+  ```
+
+  Expect two Pod names on two nodes: `Saved step 20` and the drill on the first, then
+  `Restored step 20` and the saves up to step 80 on the second. In the console, the same
+  logs are under [Observability → Logs](https://console.nebius.com/observability/logs) in
+  the **User logs** bucket.
+
 <details>
 <summary>Reconnect, diagnose or retry</summary>
 
 - **Reconnect.** In a new terminal, start Bash in `spot-training/` and run
   `source .venv/bin/activate`. Load your IDs with `source runs/<name>.env` (`ls runs` shows the
-  name), then run `export RUN=first KUBECONFIG="$PWD/runs/$NAME"`. Connect from the same public
-  IP address as before, because the cluster accepts only `ADMIN_CIDR`.
+  name), then run `export RUN=first KUBECONFIG="$PWD/runs/$NAME"`. Set `TRIAL=first-1` and
+  `JOB=first-1` for the original job or `JOB=first-1-r1` for the retry. Connect from the same
+  public IP address as before, because the cluster accepts only `ADMIN_CIDR`.
 - **Not sure the job was submitted?** Rerun the first command in [Find your Pod](#find-your-pod).
   A submitted trial has a TrainJob and a claim. A claim alone means the script stopped before
   it created the job. For a one-trial run, submit again, but first delete the
@@ -495,10 +555,10 @@ If the job fails instead, keep the disk. It still holds the last checkpoint.
   `kubectl -n spot-training wait --for=condition=Failed "trainjob/$JOB" --timeout=0s` succeeds,
   then fix the cause. To retry a one-trial run on its original disk, repeat the step 4 SDK script
   with two changes: delete the `create_namespaced_persistent_volume_claim(...)` call and use
-  `Name(trial + "-r1")`. Keep `claimName` unchanged. Afterwards, set `JOB="$TRIAL-r1"`.
+  `Name(trial + "-r1")`. Keep `claimName` and `TRIAL` unchanged. Set `JOB="${TRIAL:?}-r1"`,
+  then [find the retry’s Pod](#find-your-pod).
 
-The [agent skill](docs/skill/SKILL.md) teaches a coding agent to diagnose uncertain submissions,
-replaced Pods and checkpoint recovery. CPU nodes and disks keep costing money while a job waits.
+CPU nodes and disks keep costing money while a job waits.
 
 </details>
 
@@ -533,10 +593,16 @@ kubectl -n spot-training wait --for=condition=Ready "pod/read-$JOB" --timeout=8m
   kubectl -n spot-training delete pod "read-$JOB"
 ```
 
-Check that `results/$JOB/adapter_model.safetensors` exists, then inspect the attempts.
+The trainer copies the adapter weights and configuration from the final checkpoint.
+If a retry finds either file missing or damaged, it restores that file without repeating
+training. Compare both downloaded files with the checkpoint, then inspect the attempts.
+`cmp` prints nothing when the files match.
 
 ```bash
-jq '.step, (.attempts[] | {pod_uid, restored_from, last_saved_step})' "results/$JOB/result.json"
+DIR="results/${JOB:?}"
+cmp "$DIR/adapter_model.safetensors" "$DIR/checkpoint-80/adapter_model.safetensors" &&
+  cmp "$DIR/adapter_config.json" "$DIR/checkpoint-80/adapter_config.json" &&
+  jq '.step, (.attempts[] | {pod_uid, restored_from, last_saved_step})' "$DIR/result.json"
 ```
 
 Expect `80` and two attempts with different `pod_uid` values. The first has `last_saved_step` 20.
@@ -724,7 +790,7 @@ If you trained on your own data, append a new prompt, for example
 `--prompt 'Classify this ticket. I was charged twice.'`.
 
 ```bash
-python -m pip install torch==2.10.0 transformers==5.27.1 peft==0.22.0
+python -m pip install torch==2.15.0 transformers==5.27.1 peft==0.22.0
 python try_adapter.py "results/$JOB"
 ```
 
@@ -751,7 +817,7 @@ conversations (four per step) and tests the adapter on the next 16.
 
 ```bash
 export RUN=pilot
-python -m pip install torch==2.10.0 transformers==5.27.1 peft==0.22.0 \
+python -m pip install torch==2.15.0 transformers==5.27.1 peft==0.22.0 \
   accelerate==1.16.0 pyarrow==26.0.1 huggingface-hub==2.8.0
 DATA="$HOME/my-project/train.jsonl"
 python finetune.py --check-data "$DATA"
@@ -829,121 +895,3 @@ the second Pod pauses. The cluster now has no GPU nodes. Check that both new Pod
 `Restored step 20` and `Saved step 40`.
 
 </details>
-
-## Use a single VM
-
-You can practice the same recovery without Kubernetes. The main difference is that nothing
-restarts a standalone VM after a stop. You start it again yourself.
-
-The VM needs:
-
-- one GPU on a [preemptible](https://docs.nebius.com/compute/virtual-machines/preemptible) VM
-  with `on_preemption=STOP`, priced with a max price or by following the spot price
-- a 128 GiB network SSD boot disk with Ubuntu 24.04 and CUDA, which keeps the checkpoint
-  while the VM is stopped
-- a public IPv4 address
-- a user named `trainer` with your SSH key and passwordless sudo
-
-Choose the GPU and max price as in [step 2](#2-choose-a-gpu-and-max-price). Skip the MK8s
-check there. It applies only to Kubernetes nodes.
-
-From the repository root, use the configured [CLI](https://docs.nebius.com/cli/install) and jq.
-To find `SUBNET_ID`, list your subnets with the first command in
-[Create the cluster](#create-the-cluster). Create the boot disk first.
-**Billing starts with the disk.**
-
-```bash
-PROJECT_ID='<project-id>' SUBNET_ID='<subnet-id>' PLATFORM='<platform>' PRESET='<one-gpu-preset>'
-DISK_ID=$(nebius compute disk create --parent-id "$PROJECT_ID" --name spot-vm-boot \
-  --type network_ssd --size-gibibytes 128 --block-size-bytes 4096 \
-  --source-image-family-image-family ubuntu24.04-cuda12 --format json | jq -er .metadata.id)
-```
-
-Three flags make the VM a spot VM. `--preemptible-on-preemption stop` makes it preemptible:
-Nebius stops it without deleting or restarting it. `--recovery-policy fail` is the only
-recovery policy that preemptible VMs support. `--spot-pricing-policy-id` applies your max
-price. To follow the spot price instead, replace that flag and its value with
-`--follows-spot-price`. The cloud-init data creates the `trainer` user with your public SSH key.
-
-```bash
-USER_DATA="#cloud-config
-users:
-  - name: trainer
-    shell: /bin/bash
-    sudo: ALL=(ALL) NOPASSWD:ALL
-    ssh_authorized_keys:
-      - $(cut -d' ' -f1,2 ~/.ssh/id_ed25519.pub)"
-NETWORK=$(jq -cn --arg subnet "$SUBNET_ID" \
-  '[{name: "eth0", subnet_id: $subnet, ip_address: {}, public_ip_address: {}}]')
-nebius compute instance create --parent-id "$PROJECT_ID" --name spot-vm \
-  --resources-platform "$PLATFORM" --resources-preset "$PRESET" \
-  --boot-disk-existing-disk-id "$DISK_ID" --boot-disk-attach-mode READ_WRITE \
-  --preemptible-on-preemption stop --recovery-policy fail \
-  --spot-pricing-policy-id '<pricing-policy-id>' \
-  --cloud-init-user-data "$USER_DATA" --network-interfaces "$NETWORK" \
-  --format json | jq -er .metadata.id
-```
-
-The last command prints the instance ID. Use it as `VM_ID` below. `HostKeyAlias` stores the
-VM’s SSH host key under that ID, so SSH still recognizes the VM when its IP address changes.
-
-```bash
-cd spot-training/vm
-VM_ID='<instance-id>'
-key="-oHostKeyAlias=$VM_ID"
-HOST=trainer@$(nebius compute instance get --id="$VM_ID" --format=json |
-  jq -er '.status.network_interfaces[0].public_ip_address.address|split("/")[0]')
-```
-
-Install once. systemd then starts [training](vm/train.py) on every boot.
-
-```bash
-scp "$key" train.py spot-training.service ../../LICENSE "$HOST:" &&
-ssh "$key" "$HOST" 'set -e
-cloud-init status --wait
-sudo apt-get update
-sudo apt-get install -y python3-venv
-python3 -m venv venv
-venv/bin/pip install numpy
-venv/bin/pip install torch==2.10.0 --index-url https://download.pytorch.org/whl/cu128
-sudo install -m644 spot-training.service /etc/systemd/system/
-sudo systemctl enable --now spot-training'
-
-ssh -t "$key" "$HOST" 'sudo journalctl -b -u spot-training -n50 -f'
-```
-
-At `Drill at step 25`, training pauses for 90 seconds. Press Ctrl+C to leave the logs and run
-the next command within that time. It stops the VM, then starts it again once it’s `STOPPED`.
-
-```bash
-nebius compute instance stop --id="$VM_ID" --timeout=5m &&
-  nebius compute instance start --id="$VM_ID" --timeout=5m
-```
-
-If the start fails because the spot price is above your max price or no capacity is free,
-run the `start` command again later. The VM gets a new public IP address when it starts,
-so repeat the `HOST=…` command and then the log command.
-Expect `Restored step 20`, then `Complete at step 200`. Press Ctrl+C.
-
-```bash
-scp "$key" "$HOST:runs/demo/latest.pt" "$VM_ID.pt"
-```
-
-Check the downloaded file. Then delete the VM with `nebius compute instance delete --id="$VM_ID"`,
-the boot disk with `nebius compute disk delete --id="$DISK_ID"` and any pricing policy you created
-for it. The disk costs money for as long as it exists, even while the VM is stopped.
-Confirm with `nebius compute instance list --parent-id "$PROJECT_ID"` and
-`nebius compute disk list --parent-id "$PROJECT_ID"` that both are gone.
-
-### Use your own trainer on a VM
-
-Change [`ExecStart`](vm/spot-training.service) to your command. Upload your code and install its
-dependencies before you enable the service. systemd runs the command on every boot, so your
-trainer must [restore its latest checkpoint](#make-your-trainer-resumable) from the disk.
-
-Nothing restarts a standalone VM after a stop. Start it yourself, or let
-[vm/watch.sh](vm/watch.sh) do it from your laptop after your first SSH connection.
-`bash watch.sh "$VM_ID" --stop-on-success` starts a stopped VM again and stops it when training
-succeeds. By default it watches for 30 minutes and requests at most three starts. Change that
-with `WATCH_MINUTES` and `MAX_STARTS`. It also restarts a VM you stop by hand, so end the
-watcher with Ctrl+C first.

@@ -44,11 +44,11 @@ def timestamp():
     return datetime.now(UTC).isoformat()
 
 
-def publish(path, data):
+def publish_bytes(path, content):
     """Keep the previous file visible until its replacement is complete."""
     tmp = path.with_suffix(".tmp")
     with tmp.open("wb") as stream:
-        stream.write((json.dumps(data) + "\n").encode())
+        stream.write(content)
         stream.flush()
         os.fsync(stream.fileno())
     os.replace(tmp, path)
@@ -57,6 +57,25 @@ def publish(path, data):
         os.fsync(directory)
     finally:
         os.close(directory)
+
+
+def publish(path, data):
+    publish_bytes(path, (json.dumps(data) + "\n").encode())
+
+
+def export_adapter(run_dir):
+    """Copy the final LoRA adapter and repair incomplete exports on retry."""
+    checkpoint = run_dir / f"checkpoint-{STEPS}"
+    for name in ("adapter_config.json", "adapter_model.safetensors"):
+        source, target = checkpoint / name, run_dir / name
+        content = source.read_bytes()
+        if not content:
+            raise ValueError(f"Empty adapter file in the final checkpoint: {source}")
+        if not target.is_file() or target.read_bytes() != content:
+            publish_bytes(target, content)
+    card = checkpoint / "README.md"
+    if card.is_file() and not (run_dir / card.name).exists():
+        publish_bytes(run_dir / card.name, card.read_bytes())
 
 
 def chat_messages(line):
@@ -267,7 +286,8 @@ def train(args):
     folder, saved = committed(args.run_dir, config)
     start = saved["step"]
     report = args.run_dir / "result.json"
-    if start == STEPS and report.exists():
+    if start == STEPS and report.is_file():
+        export_adapter(args.run_dir)
         print(report.read_text())
         return
     args.run_dir.mkdir(parents=True, exist_ok=True)
@@ -326,7 +346,7 @@ def train(args):
     with model.disable_adapter():
         baseline = trainer.evaluate(metric_key_prefix="base")
     metrics = trainer.evaluate()
-    model.save_pretrained(args.run_dir)
+    export_adapter(args.run_dir)
     finished = datetime.now(UTC)
     started = datetime.fromisoformat(checkpoints.attempts[0]["started_at"])
     publish(
