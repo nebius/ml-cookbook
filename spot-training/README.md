@@ -310,21 +310,25 @@ The `runs` folder with your kubeconfig and IDs is then in the wrong place too. M
 guide’s folder, go there and run `export KUBECONFIG="$PWD/runs/$NAME"`. Then run that command
 and the next one again.
 
-### Collect Pod logs (optional)
+### Keep the training logs across restarts
 
-When a spot VM stops, `kubectl logs` can no longer show what its Pod printed. The
+MK8s already records [scheduling and scaling decisions](https://docs.nebius.com/kubernetes/logs).
+To see what the trainer printed on **both** VMs, install the
 [Nebius Observability Agent](https://docs.nebius.com/observability/agents/nebius-o11y-agent)
-runs on every node and sends Pod logs to Observability Logs, so you can still read them after
-the node is gone. Install it now if you want to compare both attempts in step 5.
+on your temporary cluster before submitting the job. This sends only Pod logs from the
+`spot-training` namespace to [Observability Logs](https://console.nebius.com/observability/logs).
+The agent collects the logs even when your terminal is closed.
 
 ```bash
 helm install nebius-observability-agent \
   oci://cr.nebius.cloud/observability/public/nebius-observability-agent-helm \
-  --version 1.0.11 --namespace observability --create-namespace
-kubectl -n observability get pods
+  --version 1.0.11 --namespace observability --create-namespace --wait --timeout 5m \
+  --set config.metrics.enabled=false --set config.traces.enabled=false \
+  --set-string 'config.podLogsDiscoveryRule=type == "pod" and namespace == "spot-training"'
 ```
 
-Expect one `o11y-agent` Pod per node. Each GPU node gets its own when it joins the cluster.
+Each new GPU node gets an agent automatically. If you skip this install, you can still
+follow the current Pod with `kubectl logs` and verify recovery from the disk in step 6.
 
 ## 4. Submit one fine-tune
 
@@ -425,23 +429,26 @@ JOB=$TRIAL
 
 ### Find your Pod
 
-Kubernetes runs each attempt in a new Pod. Repeat these commands to find the newest Pod
-for the selected TrainJob.
+Watch the selected TrainJob’s Pods as the GPU node starts.
 
 ```bash
 kubectl -n spot-training get trainjobs,pvc -l "sweep=${RUN:?}"
 kubectl -n spot-training get workloads.kueue.x-k8s.io
-kubectl -n spot-training get pods -o wide -l "jobset.sigs.k8s.io/jobset-name=${JOB:?}" --sort-by=.metadata.creationTimestamp
+kubectl -n spot-training get pods -o wide -l "jobset.sigs.k8s.io/jobset-name=${JOB:?}" --watch
 ```
 
 In the workload list, a blank or `False` `ADMITTED` column means the job is still queued.
 After admission, the Pod stays `Pending` until MK8s adds a GPU node. Allow several minutes,
 or longer if the spot price is above your max price or no capacity is free.
-When the newest Pod is `Running`, follow its logs.
+When the Pod is `Running`, press Ctrl+C to stop watching. The next block selects the
+running Pod and follows its logs. It stops if it can’t identify a single running Pod.
 
 ```bash
-POD='<running-pod-name>'
-kubectl -n spot-training logs -f "$POD" -c node
+POD=$(kubectl -n spot-training get pods -l "jobset.sigs.k8s.io/jobset-name=${JOB:?}" \
+  --field-selector=status.phase=Running -o json |
+  jq -er '[.items[] | select(.metadata.deletionTimestamp == null)]
+    | select(length == 1) | .[0].metadata.name')
+kubectl -n spot-training logs -f "${POD:?}" -c node
 ```
 
 ### Simulate an interruption
@@ -455,7 +462,7 @@ the VM ID in the node’s `providerID`, after a `nebius://` prefix. The last two
 what Nebius knows about that VM and what it should match.
 
 ```bash
-NODE=$(kubectl -n spot-training get pod "$POD" -o jsonpath='{.spec.nodeName}')
+NODE=$(kubectl -n spot-training get pod "${POD:?}" -o jsonpath='{.spec.nodeName}')
 VM_ID=$(kubectl get node "$NODE" -o jsonpath='{.spec.providerID}')
 VM_ID=${VM_ID#nebius://}
 nebius compute instance get --id "${VM_ID:?}" --format json | jq '{id: .metadata.id,
@@ -479,58 +486,93 @@ nebius compute instance get --id "${VM_ID:?}" --format json |
 
 If it prints `false`, nothing was stopped. Compare the values above with your IDs.
 
+### Watch the replacement start
+
+**Don’t resubmit the job.** Kubernetes evicts the Pod from the stopped node. The same
+Job creates a replacement Pod using one of its three retries. It can stay `Pending`
+until price and capacity allow MK8s to add a GPU node. The new Pod mounts the same
+checkpoint disk and runs the same command.
+
+While the trainer is silent, you can check [GPU node group events](https://docs.nebius.com/cli/reference/mk8s/node-group/describe)
+from the same terminal.
+
+```bash
+nebius mk8s node-group describe --id "${GPU_ID:?}" --max-message-size 0
+```
+
+In the [console](https://console.nebius.com/), open **Compute → Kubernetes** and select
+your cluster (`$NAME`). Both tabs work without the agent.
+
+- Under **[Logs](https://docs.nebius.com/kubernetes/logs#how-to-view-audit-and-control-plane-logs)**,
+  choose **Managed Kubernetes control planes** under **Bucket** and set the time range
+  around the stop. Under **Component**, select the cluster autoscaler to see whether it
+  requested a node, or the scheduler to see why a Pod is waiting.
+- Under **[Monitoring](https://docs.nebius.com/kubernetes/monitoring)**, select the GPU node
+  group (`$NAME-gpu`) to compare nodes across the stop.
+  [GPU utilization and memory](https://docs.nebius.com/compute/monitoring/virtual-machines)
+  can take 5–10 minutes to appear. The drill itself pauses GPU work, so use the trainer’s
+  messages to check recovery.
+
 ### Confirm recovery
 
-**Don’t resubmit the job.** Nothing on the stopped node is needed to resume:
+**With the agent**, [stream the trainer’s messages](https://docs.nebius.com/observability/logs/nebius-cli#streaming-logs)
+by Kubernetes Job. You can start before the new Pod exists. When you see
+`Last complete step 20`, the new worker has found the checkpoint.
 
-1. Kubernetes evicts the Pod from the stopped node, and the job creates a replacement Pod.
-   That uses one of the three retries.
-2. The new Pod stays `Pending` until MK8s adds a GPU node for it. The node is a new VM. It
-   arrives when price and capacity allow, even if every GPU node stopped.
-3. The checkpoint disk follows the Pod to the new node. The Pod runs the same command, and
-   the trainer restores the last complete checkpoint.
+```bash
+START=$(kubectl -n spot-training get "trainjob/${JOB:?}" -o jsonpath='{.metadata.creationTimestamp}')
+WORKER_JOB=$(kubectl -n spot-training get jobs -l "jobset.sigs.k8s.io/jobset-name=${JOB:?}" \
+  -o jsonpath='{.items[0].metadata.name}')
+printf -v LABELS 'k8s_cluster_id="%s", k8s_namespace_name="spot-training", k8s_job_name="%s"' \
+  "${CLUSTER_ID:?}" "${WORKER_JOB:?}"
+STEPS='|~ "Loading Qwen|Saved step|Drill at|Restored step"'
+nebius logging query "{$LABELS} $STEPS" --bucket default --project-id "${PROJECT_ID:?}" \
+  --since "${START:?}" --follow --timeout 1h
+```
 
-[Find the new Pod](#find-your-pod) and look for these lines in its logs.
+**Without the agent**, [watch the Pods](#find-your-pod) until a different Pod is
+`Running`, then follow its logs.
+
+Look for these lines from the replacement. The first confirms it loaded the checkpoint.
+The second confirms it trained past the interruption.
 
 ```text
 Restored step 20
 Saved step 40
 ```
 
-`Restored step 20` means the new Pod loaded the checkpoint from the disk. `Saved step 40` means
-training moved past it. Keep following the logs until training ends, then confirm with
-`kubectl -n spot-training wait --for=condition=Complete "trainjob/$JOB" --timeout=2m`.
-If the job fails instead, keep the disk. It still holds the last checkpoint.
+The live stream can miss late messages and stays open after the job ends. After
+`Saved step 80`, or if the stream goes quiet, press Ctrl+C and check that the TrainJob
+finished evaluating and exporting the adapter.
 
-### See the whole run with Nebius tools
+```bash
+kubectl -n spot-training wait --for=condition=Complete "trainjob/${JOB:?}" --timeout=2m
+```
 
-You don’t need a script on your laptop to watch a spot job.
+If the wait times out, [check the Pod status](#find-your-pod). If the job fails, keep
+the disk. It still holds the last checkpoint.
 
-- **Metrics.** In the [console](https://console.nebius.com/), the **Monitoring** tab of the
-  cluster and of each node group shows
-  [node dashboards](https://docs.nebius.com/kubernetes/monitoring) with no setup. Each GPU
-  node is also a VM, and that VM’s **Metrics** tab charts its
-  [GPU utilization and memory](https://docs.nebius.com/compute/monitoring/virtual-machines).
-  Data for a new node appears after 5–10 minutes.
-- **Logs.** If you installed the Observability Agent in step 3, look up the Kubernetes Job
-  that runs your TrainJob’s worker. Its name stays the same across replacement Pods.
-  Query that Job’s logs in this cluster from the time you submitted the TrainJob.
+<details>
+<summary>Replay both attempts in Nebius Observability</summary>
 
-  ```bash
-  START=$(kubectl -n spot-training get "trainjob/${JOB:?}" -o jsonpath='{.metadata.creationTimestamp}')
-  WORKER_JOB=$(kubectl -n spot-training get jobs -l "jobset.sigs.k8s.io/jobset-name=${JOB:?}" \
-    -o jsonpath='{.items[0].metadata.name}')
-  printf -v SELECTOR '{k8s_cluster_id="%s", k8s_namespace_name="spot-training", k8s_job_name="%s"}' \
-    "${CLUSTER_ID:?}" "${WORKER_JOB:?}"
-  nebius logging query "$SELECTOR"' |~ "Saved step|Drill at|Restored step"' \
-    --bucket default --project-id "${PROJECT_ID:?}" --since "${START:?}" --forward \
-    --format "table(timestamp,labels.k8s_pod_name,labels.k8s_node_name,message)"
-  ```
+With the agent installed, use the same filter to [read the stored messages](https://docs.nebius.com/cli/reference/logging/query)
+in time order, including any that arrived late.
+If you reconnected, run the variable assignments from [Confirm recovery](#confirm-recovery) first.
 
-  Expect two Pod names on two nodes: `Saved step 20` and the drill on the first, then
-  `Restored step 20` and the saves up to step 80 on the second. In the console, the same
-  logs are under [Observability → Logs](https://console.nebius.com/observability/logs) in
-  the **User logs** bucket.
+```bash
+nebius logging query "{$LABELS} $STEPS" --bucket default --project-id "${PROJECT_ID:?}" \
+  --since "${START:?}" --forward \
+  --format "table(timestamp,labels.k8s_pod_name,labels.k8s_node_name,message)"
+```
+
+Look for `Saved step 20` and the drill on the first Pod, then `Restored step 20` and
+the saves through step 80 on a different Pod and node.
+
+For startup errors, replace `"{$LABELS} $STEPS"` with `"{$LABELS}"` to include messages
+between checkpoints. You can also open [Observability → Logs](https://console.nebius.com/observability/logs),
+choose **User logs** and set the time range to cover both Pods.
+
+</details>
 
 <details>
 <summary>Reconnect, diagnose or retry</summary>
@@ -546,11 +588,15 @@ You don’t need a script on your laptop to watch a spot job.
   `create_namespaced_persistent_volume_claim(...)` call so the script reuses that claim.
 - **Pod stays `Pending`.** Run `kubectl -n spot-training get events --sort-by=.lastTimestamp | tail -15`.
   `FailedScheduling` followed by `TriggeredScaleUp` is normal while the GPU group grows from zero.
-  If no node arrives, check the price first with
+  If no node arrives, [check the node group events](#watch-the-replacement-start). If you
+  set a max price, check whether it allows a new VM to start with
   `nebius billing pricing-policy get --id "$PRICE_ID" --format json | jq -r .status.scheduling_state`.
   `SCHEDULING_STATE_BLOCKED` means the spot price is above your max price. Otherwise, rerun the
   capacity command from [step 2](#2-choose-a-gpu-and-max-price) to see whether capacity has
   run out. Wait, or raise the max price as described there.
+- **No training logs in Observability.** Run `kubectl -n observability get pods -o wide`.
+  Check for a ready `o11y-agent` Pod on the GPU node. If you skipped the install or the agent
+  missed the stop, use `kubectl logs` on the running Pod and check `result.json` in step 6.
 - **TrainJob failed.** Check that
   `kubectl -n spot-training wait --for=condition=Failed "trainjob/$JOB" --timeout=0s` succeeds,
   then fix the cause. To retry a one-trial run on its original disk, repeat the step 4 SDK script
