@@ -250,7 +250,8 @@ seconds and try again. If it keeps timing out, your requests aren’t coming fro
 Check your public IP address and any VPN before you add nodes.
 
 Two regular CPU nodes run Kubeflow Trainer and Kueue. They aren’t preemptible, so the queue
-keeps working when every GPU VM stops. Rerun `kubectl get nodes` until both nodes are `Ready`.
+keeps working when every GPU VM stops. Wait for both nodes to be `Ready` before adding the
+GPU group. Otherwise, pending system Pods can cause MK8s to start a GPU VM early.
 
 ```bash
 CPU_ID=$(nebius mk8s node-group create --parent-id "$CLUSTER_ID" --name "$NAME-cpu" \
@@ -258,6 +259,7 @@ CPU_ID=$(nebius mk8s node-group create --parent-id "$CLUSTER_ID" --name "$NAME-c
   --template-resources-platform cpu-d3 --template-resources-preset 4vcpu-16gb \
   --template-boot-disk-type network_ssd --template-boot-disk-size-gibibytes 64 \
   --timeout 15m --format json | jq -er .metadata.id)
+kubectl wait --for=condition=Ready nodes --all --timeout=6m
 kubectl get nodes
 ```
 
@@ -429,10 +431,11 @@ JOB=$TRIAL
 
 ### Find your Pod
 
-Watch the selected TrainJob’s Pods as the GPU node starts.
+Check that the TrainJob and its disk claim exist. Then check Kueue admission and
+watch the selected TrainJob’s Pods as the GPU node starts.
 
 ```bash
-kubectl -n spot-training get trainjobs,pvc -l "sweep=${RUN:?}"
+kubectl -n spot-training get trainjobs,pvc -l "sweep=${RUN:?}" -o name
 kubectl -n spot-training get workloads.kueue.x-k8s.io
 kubectl -n spot-training get pods -o wide -l "jobset.sigs.k8s.io/jobset-name=${JOB:?}" --watch
 ```
@@ -493,6 +496,25 @@ Job creates a replacement Pod using one of its three retries. It can stay `Pendi
 until price and capacity allow MK8s to add a GPU node. The new Pod mounts the same
 checkpoint disk and runs the same command.
 
+The old Pod may still show `Running` briefly after the VM stops. Check the
+[MK8s Pod events](https://docs.nebius.com/kubernetes/logs) for this job. You can rerun
+the query as the replacement starts. It works without the agent and keeps showing
+events for the first Pod after it disappears from `kubectl get pods`.
+
+```bash
+START=$(kubectl -n spot-training get "trainjob/${JOB:?}" -o jsonpath='{.metadata.creationTimestamp}')
+printf -v EVENTS 'cluster_id="%s", component="events", k8s_namespace_name="spot-training", k8s_object_kind="Pod", k8s_object_name=~"^%s-node-.*"' \
+  "${CLUSTER_ID:?}" "${JOB:?}"
+nebius logging query "{$EVENTS}" --bucket sp_mk8s_control_plane --project-id "${PROJECT_ID:?}" \
+  --since "${START:?}" --forward \
+  --format "table(timestamp,labels.k8s_object_name,labels.k8s_event_reason)"
+```
+
+Look for `NodeNotReady` on the first Pod. On the replacement, `FailedScheduling` followed
+by `TriggeredScaleUp` means the autoscaler requested a node. `SuccessfulAttachVolume` and
+`Started` tell you the disk attached and the container started. For details about a
+delay, add `,message` after `labels.k8s_event_reason` inside `table(...)`.
+
 While the trainer is silent, you can check [GPU node group events](https://docs.nebius.com/cli/reference/mk8s/node-group/describe)
 from the same terminal.
 
@@ -505,8 +527,8 @@ your cluster (`$NAME`). Both tabs work without the agent.
 
 - Under **[Logs](https://docs.nebius.com/kubernetes/logs#how-to-view-audit-and-control-plane-logs)**,
   choose **Managed Kubernetes control planes** under **Bucket** and set the time range
-  around the stop. Under **Component**, select the cluster autoscaler to see whether it
-  requested a node, or the scheduler to see why a Pod is waiting.
+  around the stop. Under **Component**, select the cluster autoscaler and search for
+  the replacement Pod’s name to see how it chose a node group.
 - Under **[Monitoring](https://docs.nebius.com/kubernetes/monitoring)**, select the GPU node
   group (`$NAME-gpu`) to compare nodes across the stop.
   [GPU utilization and memory](https://docs.nebius.com/compute/monitoring/virtual-machines)
@@ -515,9 +537,10 @@ your cluster (`$NAME`). Both tabs work without the agent.
 
 ### Confirm recovery
 
-**With the agent**, [stream the trainer’s messages](https://docs.nebius.com/observability/logs/nebius-cli#streaming-logs)
-by Kubernetes Job. You can start before the new Pod exists. When you see
-`Last complete step 20`, the new worker has found the checkpoint.
+**With the agent**, [query the stored training logs](https://docs.nebius.com/cli/reference/logging/query)
+by Kubernetes Job. You can start before the new Pod exists. The live stream can miss late
+messages, so this loop checks the history every 15 seconds and prints the table only when
+it changes. It stops at `Saved step 80` or after about an hour. Press Ctrl+C to stop earlier.
 
 ```bash
 START=$(kubectl -n spot-training get "trainjob/${JOB:?}" -o jsonpath='{.metadata.creationTimestamp}')
@@ -526,24 +549,32 @@ WORKER_JOB=$(kubectl -n spot-training get jobs -l "jobset.sigs.k8s.io/jobset-nam
 printf -v LABELS 'k8s_cluster_id="%s", k8s_namespace_name="spot-training", k8s_job_name="%s"' \
   "${CLUSTER_ID:?}" "${WORKER_JOB:?}"
 STEPS='|~ "Loading Qwen|Saved step|Drill at|Restored step"'
-nebius logging query "{$LABELS} $STEPS" --bucket default --project-id "${PROJECT_ID:?}" \
-  --since "${START:?}" --follow --timeout 1h
+previous=
+for ((i=0; i<240; i++)); do
+  current=$(nebius logging query "{$LABELS} $STEPS" --bucket default --project-id "${PROJECT_ID:?}" \
+    --since "${START:?}" --forward --format "table(timestamp,labels.k8s_pod_name,message)") || break
+  if [[ "$current" != "$previous" ]]; then
+    printf '%s\n' "$current"
+    previous=$current
+  fi
+  [[ "$current" == *"Saved step 80"* ]] && break
+  sleep 15
+done
 ```
 
 **Without the agent**, [watch the Pods](#find-your-pod) until a different Pod is
 `Running`, then follow its logs.
 
-Look for these lines from the replacement. The first confirms it loaded the checkpoint.
-The second confirms it trained past the interruption.
+`Last complete step 20` means the replacement found the checkpoint. Look for these next
+two lines to confirm it loaded the training state and trained past the interruption.
 
 ```text
 Restored step 20
 Saved step 40
 ```
 
-The live stream can miss late messages and stays open after the job ends. After
-`Saved step 80`, or if the stream goes quiet, press Ctrl+C and check that the TrainJob
-finished evaluating and exporting the adapter.
+After `Saved step 80`, check that the TrainJob finished evaluating and exporting the adapter.
+If the logs go quiet, you can also run this check after pressing Ctrl+C.
 
 ```bash
 kubectl -n spot-training wait --for=condition=Complete "trainjob/${JOB:?}" --timeout=2m
@@ -555,8 +586,7 @@ the disk. It still holds the last checkpoint.
 <details>
 <summary>Replay both attempts in Nebius Observability</summary>
 
-With the agent installed, use the same filter to [read the stored messages](https://docs.nebius.com/cli/reference/logging/query)
-in time order, including any that arrived late.
+With the agent installed, use the same filter to compare both Pod and node names in time order.
 If you reconnected, run the variable assignments from [Confirm recovery](#confirm-recovery) first.
 
 ```bash
@@ -669,7 +699,7 @@ Check that your downloads are complete and that kubectl points at the right clus
 Deleting a claim permanently erases its checkpoints.
 
 ```bash
-kubectl -n spot-training get trainjobs,pvc -l "sweep=${RUN:?}"
+kubectl -n spot-training get trainjobs,pvc -l "sweep=${RUN:?}" -o name
 ```
 
 Delete any leftover reader Pod (`kubectl -n spot-training get pods` lists them), then the jobs
