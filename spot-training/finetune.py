@@ -5,6 +5,8 @@ import fcntl
 import hashlib
 import json
 import os
+import re
+import stat
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -44,6 +46,19 @@ def timestamp():
     return datetime.now(UTC).isoformat()
 
 
+def flush(path, *, recursive=False):
+    """Sync a file or directory, optionally syncing its contents first."""
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        if recursive and stat.S_ISDIR(os.fstat(descriptor).st_mode):
+            # Unlike rglob(), iterdir() propagates directory read errors.
+            for child in path.iterdir():
+                flush(child, recursive=True)
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 def publish_bytes(path, content):
     """Keep the previous file visible until its replacement is complete."""
     tmp = path.with_suffix(".tmp")
@@ -52,11 +67,7 @@ def publish_bytes(path, content):
         stream.flush()
         os.fsync(stream.fileno())
     os.replace(tmp, path)
-    directory = os.open(path.parent, os.O_DIRECTORY)
-    try:
-        os.fsync(directory)
-    finally:
-        os.close(directory)
+    flush(path.parent)
 
 
 def publish(path, data):
@@ -165,15 +176,16 @@ def examples(tokenizer, data=None):
 
 def committed(run_dir, config):
     """Ignore a checkpoint directory if the worker died before on_save completed."""
-    for directory in sorted(
-        run_dir.glob("checkpoint-[0-9]*"), key=lambda d: int(d.name.split("-")[-1]), reverse=True
-    ):
-        marker = directory / "complete.json"
-        if marker.is_file():
-            state = json.loads(marker.read_text())
-            if state["config"] != config:
-                raise ValueError("Changed training configuration. Use a fresh experiment name.")
-            return directory, state
+    folders = (p for p in run_dir.iterdir() if re.fullmatch(r"checkpoint-[0-9]+", p.name))
+    for directory in sorted(folders, key=lambda p: int(p.name.split("-")[-1]), reverse=True):
+        try:
+            state = json.loads((directory / "complete.json").read_text())
+        except FileNotFoundError:
+            # Only a missing marker means an incomplete save. Fail on other I/O errors.
+            continue
+        if state["config"] != config:
+            raise ValueError("Changed training configuration. Use a fresh experiment name.")
+        return directory, state
     return None, {"step": 0, "worker": {}}
 
 
@@ -223,10 +235,8 @@ class Checkpoints(TrainerCallback):
     def on_save(self, args, state, control, **kwargs):
         # Trainer has finished writing the adapter, optimizer, scheduler, RNG and step.
         folder = Path(args.output_dir) / f"checkpoint-{state.global_step}"
-        for path in folder.iterdir():
-            if path.is_file():
-                with path.open("rb") as stream:
-                    os.fsync(stream.fileno())
+        flush(folder, recursive=True)
+        flush(folder.parent)
         self.attempts[-1].update(last_saved_step=state.global_step, last_saved_at=timestamp())
         publish(
             folder / "complete.json",
@@ -283,6 +293,7 @@ def train(args):
         "pod_uid": os.getenv("POD_UID"),
         "gpu_model": torch.cuda.get_device_name() if torch.cuda.is_available() else None,
     }
+    args.run_dir.mkdir(parents=True, exist_ok=True)
     folder, saved = committed(args.run_dir, config)
     start = saved["step"]
     report = args.run_dir / "result.json"
@@ -290,7 +301,6 @@ def train(args):
         export_adapter(args.run_dir)
         print(report.read_text())
         return
-    args.run_dir.mkdir(parents=True, exist_ok=True)
     checkpoints = Checkpoints(args.run_dir, config, worker, saved, 0 if start else args.drill)
     print(f"Loading {BASE} and training data. Last complete step {start}.", flush=True)
     set_seed(SEED)

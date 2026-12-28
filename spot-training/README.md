@@ -58,7 +58,7 @@ You need:
 - The [Nebius CLI](https://docs.nebius.com/cli/install), version 0.12.322 or later.
   Check with `nebius version`. The spot pricing commands are recent, so update an older CLI
   with `nebius update`.
-- Helm 3, kubectl 1.35 or 1.36, jq and Python 3.11 or later.
+- Helm 3, kubectl 1.35 or 1.36, jq and [Python 3.14](https://www.python.org/downloads/).
 
 If you already have a CLI profile for this project, use it.
 Otherwise, run `nebius profile create` to sign in and select the project.
@@ -70,7 +70,7 @@ folder. Every later command expects to run there.
 
 ```bash
 cd spot-training
-python3 -m venv .venv
+python3.14 -m venv .venv
 source .venv/bin/activate
 python -m pip install kubeflow==0.5.0 kubernetes==35.0.0
 export RUN=first  # Names the job and disk first-1
@@ -641,8 +641,9 @@ CPU nodes and disks keep costing money while a job waits.
 ## 6. Download the adapter and verify the run
 
 You don’t need a GPU to read the results. A temporary Pod on a CPU node mounts the disk
-(`TRIAL`) read-only. The commands below create it, copy the disk to `results/$JOB` and delete
-the Pod.
+(`TRIAL`) read-only. The commands below create it, copy the disk to `results/$NAME/$JOB` and
+delete the Pod. Each cluster gets its own folder, so repeating this guide doesn’t overwrite
+earlier results.
 
 ```bash
 kubectl -n spot-training create -f - <<YAML
@@ -664,8 +665,8 @@ spec:
       persistentVolumeClaim: {claimName: ${TRIAL:?}, readOnly: true}
 YAML
 kubectl -n spot-training wait --for=condition=Ready "pod/read-$JOB" --timeout=8m &&
-  mkdir -p results &&
-  kubectl -n spot-training cp "read-$JOB:/output" "results/$JOB" &&
+  mkdir -p "results/${NAME:?}" &&
+  kubectl -n spot-training cp "read-$JOB:/output" "results/$NAME/$JOB" &&
   kubectl -n spot-training delete pod "read-$JOB"
 ```
 
@@ -675,7 +676,7 @@ training. Compare both downloaded files with the checkpoint, then inspect the at
 `cmp` prints nothing when the files match.
 
 ```bash
-DIR="results/${JOB:?}"
+DIR="results/${NAME:?}/${JOB:?}"
 cmp "$DIR/adapter_model.safetensors" "$DIR/checkpoint-80/adapter_model.safetensors" &&
   cmp "$DIR/adapter_config.json" "$DIR/checkpoint-80/adapter_config.json" &&
   jq '.step, (.attempts[] | {pod_uid, restored_from, last_saved_step})' "$DIR/result.json"
@@ -809,26 +810,62 @@ verifies data and settings before resuming.
 <details>
 <summary>Optional: skip incomplete checkpoints in your own trainer</summary>
 
-Replace the `trainer.train(...)` line above with this code. `on_save` runs after a checkpoint
-is written, so only complete checkpoints get the marker.
+Replace the `trainer.train(...)` line above with this code. When Transformers calls `on_save`,
+part of the new checkpoint can still be in the VM’s memory, and an abrupt stop loses it.
+The code flushes each file and directory to disk before creating the marker. On restart,
+it skips checkpoints with a missing marker. If it can’t read a directory or marker, it
+stops so you can check the disk before training continues.
 
 ```python
+import os
+import re
+import stat
 from pathlib import Path
 from transformers import TrainerCallback
+
+
+def flush(path, *, recursive=False):
+    """Sync a file or directory, optionally syncing its contents first."""
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        if recursive and stat.S_ISDIR(os.fstat(descriptor).st_mode):
+            # Unlike rglob(), iterdir() propagates directory read errors.
+            for child in path.iterdir():
+                flush(child, recursive=True)
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 class MarkComplete(TrainerCallback):
     def on_save(self, args, state, control, **kwargs):
         folder = Path(args.output_dir) / f"checkpoint-{state.global_step}"
+        flush(folder, recursive=True)
+        flush(folder.parent)
         (folder / "complete").touch()
+        flush(folder)
+
+
+def last_complete(root):
+    folders = (p for p in root.iterdir() if re.fullmatch(r"checkpoint-[0-9]+", p.name))
+    for folder in sorted(folders, key=lambda p: int(p.name.split("-")[-1]), reverse=True):
+        try:
+            (folder / "complete").read_bytes()
+        except FileNotFoundError:
+            continue
+        return str(folder)
+    return None
 
 
 trainer.add_callback(MarkComplete())
 root = Path(trainer.args.output_dir)
-complete = (p.parent for p in root.glob("checkpoint-*/complete"))
-latest = max(complete, key=lambda p: int(p.name.split("-")[-1]), default=None)
-trainer.train(resume_from_checkpoint=str(latest) if latest else None)
+root.mkdir(parents=True, exist_ok=True)
+trainer.train(resume_from_checkpoint=last_complete(root))
 ```
+
+Keep `save_total_limit` at 2 or more. Transformers deletes old checkpoints before it calls
+`on_save`, so a limit of 1 leaves a moment with no complete checkpoint. The code assumes one
+training process, as in this guide.
 
 To test it, interrupt a run between two saves, start it again and check that it continues
 past the saved step.
@@ -852,7 +889,9 @@ a new `RUN` value. Download its results as in step 6. For normal training, delet
 
 **Using a cluster you already have?** It needs [the runtime and queue](platform.yaml), GPU nodes
 labeled `pool=spot`, `cpu-d3` CPU nodes and the `compute-csi-default-sc` storage class.
-Select its kubectl context first. Never stop VMs or delete a cluster that other people use.
+Select its kubectl context first. Set `NAME` to a label for that cluster, for example
+`NAME=team-cluster`, because step 6 saves results under it. Never stop VMs or delete a cluster
+that other people use.
 
 <details>
 <summary>Did fine-tuning help?</summary>
@@ -867,7 +906,7 @@ If you trained on your own data, append a new prompt, for example
 
 ```bash
 python -m pip install torch==2.15.0 transformers==5.27.1 peft==0.22.0
-python try_adapter.py "results/$JOB"
+python try_adapter.py "results/$NAME/$JOB"
 ```
 
 For the public examples, expect a printed `search_papers` call with `"query": "flow matching"`.
@@ -955,7 +994,8 @@ one per GPU, and the third waits in the queue. Repeat step 6 for each trial
 (`TRIAL=tune-2`, `JOB=$TRIAL` and so on), then compare the results.
 
 ```bash
-jq '{lr: .config.lr, eval_loss, eval_exact, elapsed_seconds, attempts: (.attempts|length)}' results/tune-{1,2,3}/result.json
+jq '{lr: .config.lr, eval_loss, eval_exact, elapsed_seconds, attempts: (.attempts|length)}' \
+  "results/$NAME"/tune-{1,2,3}/result.json
 ```
 
 </details>

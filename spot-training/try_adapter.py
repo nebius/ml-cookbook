@@ -3,6 +3,7 @@
 import argparse
 import json
 import re
+import sys
 from pathlib import Path
 
 import torch
@@ -30,7 +31,7 @@ def chat_messages(data, question=None, system=None):
     return messages
 
 
-def reply(path, question=None, system=None):
+def reply(path, question=None, system=None, max_new_tokens=256):
     for name in ("result.json", "adapter_config.json", "adapter_model.safetensors"):
         if not (path / name).is_file():
             raise SystemExit(f"Missing {path / name}. Check the downloaded trial directory.")
@@ -50,9 +51,20 @@ def reply(path, question=None, system=None):
         messages, tokenize=False, add_generation_prompt=True, enable_thinking=False
     )
     tokens = tokenizer(prompt, return_tensors="pt", add_special_tokens=False).to(device)
+    # Training ends each reply with <|im_end|>, but the base config only stops at <|endoftext|>.
+    stop = tokenizer.convert_tokens_to_ids(["<|im_end|>", "<|endoftext|>"])
     with torch.inference_mode():
-        output = model.generate(**tokens, max_new_tokens=128, do_sample=False)
-    return tokenizer.decode(output[0, tokens.input_ids.shape[1] :], skip_special_tokens=True)
+        output = model.generate(
+            **tokens, max_new_tokens=max_new_tokens, eos_token_id=stop, do_sample=False
+        )
+    answer = output[0, tokens.input_ids.shape[1] :]
+    if answer[-1].item() not in stop:
+        print(
+            f"Warning: the reply was cut off at {max_new_tokens} tokens, so a tool call can be "
+            "incomplete. Try a higher --max-new-tokens.",
+            file=sys.stderr,
+        )
+    return tokenizer.decode(answer, skip_special_tokens=True)
 
 
 if __name__ == "__main__":
@@ -62,5 +74,13 @@ if __name__ == "__main__":
         "--prompt", help="Replace the tool demo with a user message (required for custom JSONL)"
     )
     parser.add_argument("--system", help="Optional system message to prepend")
+    parser.add_argument(
+        "--max-new-tokens",
+        type=int,
+        default=256,
+        help="Longest reply to generate, in tokens (default: %(default)s)",
+    )
     args = parser.parse_args()
-    print(reply(args.results, args.prompt, args.system))
+    if args.max_new_tokens < 1:
+        parser.error("Set --max-new-tokens to 1 or more.")
+    print(reply(args.results, args.prompt, args.system, args.max_new_tokens))
