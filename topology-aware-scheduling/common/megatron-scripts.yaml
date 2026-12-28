@@ -35,10 +35,8 @@ data:
     . /opt/tas/rank-env.sh
 
     [ "${NODE_RANK}" = "0" ] && exit 0
-    echo "waiting for DNS: ${MASTER_ADDR}"
-    until nslookup "${MASTER_ADDR}" >/dev/null 2>&1; do sleep 2; done
-    echo "waiting for rendezvous port ${MASTER_ADDR}:${MASTER_PORT}"
-    until nc -z -w 2 "${MASTER_ADDR}" "${MASTER_PORT}"; do sleep 2; done
+    echo "waiting for rendezvous ${MASTER_ADDR}:${MASTER_PORT}"
+    until nc -z -w 2 "${MASTER_ADDR}" "${MASTER_PORT}" 2>/dev/null; do sleep 2; done
 
   train.sh: |-
     #!/bin/bash
@@ -46,13 +44,15 @@ data:
     source /opt/tas/rank-env.sh
     : "${HF_TOKEN:?HF_TOKEN is required}"
 
+    # --numa-binding=node pins each rank to the CPUs of its GPU's NUMA node.
+    # See "NUMA binding" in common/README.md.
     exec torchrun \
       --nnodes=32 \
       --nproc_per_node=4 \
       --node_rank="${NODE_RANK}" \
       --master_addr="${MASTER_ADDR}" \
       --master_port="${MASTER_PORT}" \
-      --numa-binding=exclusive \
+      --numa-binding=node \
       /opt/Megatron-Bridge/scripts/performance/run_script.py \
         --account root --partition main \
         --gpu gb300 \
@@ -72,11 +72,29 @@ data:
   train-and-hold.sh: |-
     #!/bin/bash
     set -uo pipefail
-    /opt/tas/train.sh
+
+    # This shell is PID 1, which ignores SIGTERM without a handler. Pass the
+    # signal to the current child, so that deleting the LeaderWorkerSet doesn't
+    # wait out the whole grace period.
+    child=""
+    on_term() {
+      if [ -n "${child}" ]; then
+        kill -TERM "${child}" 2>/dev/null
+        wait "${child}"
+      fi
+      exit 143
+    }
+    trap on_term TERM
+
+    /opt/tas/train.sh &
+    child=$!
+    wait "${child}"
     rc=$?
     if (( rc != 0 )); then
       exit "${rc}"
     fi
 
     echo "training completed; holding the Pod until LeaderWorkerSet deletion"
-    exec sleep infinity
+    sleep infinity &
+    child=$!
+    wait "${child}"

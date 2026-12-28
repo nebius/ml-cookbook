@@ -71,7 +71,7 @@ spec:
                   mountPath: /opt/tas
                   readOnly: true
           containers:
-            - name: megatron-bridge
+            - name: pytorch
               image: nvcr.io/nvidia/nemo:26.06
               imagePullPolicy: IfNotPresent
               command:

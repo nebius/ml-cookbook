@@ -122,8 +122,9 @@ Here’s a sneak peek of the recipes available in this cookbook:
 For large distributed GPU workloads, [`topology-aware-scheduling`](./topology-aware-scheduling/)
 shows how to keep workers inside one GPU-cluster boundary while placing smaller
 segments in rack-local NVLink domains. It provides equivalent runbooks for
-Kueue, KAI Scheduler, Volcano, and Soperator / Slurm using a shared 32-node,
-128-GPU Megatron Bridge workload.
+Kueue, KAI Scheduler, Volcano, NVIDIA Run:ai, and Soperator / Slurm using a
+shared 32-node, 128-GPU Megatron Bridge workload, for GB300 node groups with
+static IMEX or DRA.
 
 Start with the [topology-aware scheduling guide](./topology-aware-scheduling/)
 to inspect the available topology labels, choose one scheduler integration,

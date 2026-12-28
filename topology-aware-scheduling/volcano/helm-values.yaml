@@ -17,7 +17,7 @@ custom:
           - name: binpack
           - name: network-topology-aware
 
-  controller_config_override: |-
+  controller_config_override:
     networkTopologyDiscovery:
       - source: label
         enabled: true

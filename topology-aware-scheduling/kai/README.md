@@ -2,47 +2,78 @@
 
 KAI can express the two 16-node rack segments in two ways. Its automatic
 segment integration converts annotations on a supported workload into a
-hierarchical `PodGroup`; use `10-pytorchjob.yaml` or
-`11-leaderworkerset.yaml` for that path. A native Indexed Job is not one of
-those integrations, so `12-indexedjob.yaml` shows the explicit equivalent:
-one root `PodGroup`, two rack-level subgroups, and one 16-Pod Job per subgroup.
+hierarchical `PodGroup`; use the PyTorchJob or LeaderWorkerSet example for that
+path. A native Indexed Job is not one of those integrations, so the Indexed
+Job example shows the explicit equivalent: one root `PodGroup`, two rack-level
+subgroups, and one 16-Pod Job per subgroup.
 
 The automatic path is shorter and preserves the workload controller's own
 lifecycle. The explicit path exposes the rank-to-segment mapping directly and
 works with native Jobs, at the cost of maintaining two coordinated Jobs.
 
+Each example has a static IMEX and a DRA manifest with the same placement. Pick
+the one that matches your node group; see
+[Static IMEX or DRA](../README.md#static-imex-or-dra).
+
+| Example | Static IMEX | DRA |
+| --- | --- | --- |
+| PyTorchJob | `10-pytorchjob.yaml` | `10-pytorchjob-dra.yaml` |
+| LeaderWorkerSet | `11-leaderworkerset.yaml` | `11-leaderworkerset-dra.yaml` |
+| Indexed Jobs | `12-indexedjob.yaml` | `12-indexedjob-dra.yaml` |
+
+The DRA manifests need `../common/dra-devices.yaml` in the `tas-kai` namespace
+first.
+
+The [Run:ai example](../runai/README.md) copies both PyTorchJob manifests. Its
+copies differ only in object names and the labels and rendezvous address
+derived from them, the namespace, the queue label, the topology annotation, and
+the scheduler name. When you edit `10-pytorchjob.yaml` or
+`10-pytorchjob-dra.yaml`, make the same change in `../runai/`.
+
 ## Requirements
 
-- KAI Scheduler 0.17.0 or a compatible release with topology scheduling and
-  the PodGrouper enabled;
-- Kubeflow Training Operator V1 for `10-pytorchjob.yaml`, LeaderWorkerSet for
-  `11-leaderworkerset.yaml`, or neither additional controller when only
-  running `12-indexedjob.yaml`;
+- KAI Scheduler 0.22 with the PodGrouper enabled;
+- Kubeflow Training Operator V1 for the PyTorchJob example, LeaderWorkerSet for
+  the LeaderWorkerSet example, or neither additional controller when only
+  running the Indexed Job example;
 - 32 schedulable nodes labeled
   `node.kubernetes.io/instance-type=gpu-gb300`, all in the intended
   `topology.nebius.com/gpu-cluster-id`, with two usable
   `topology.nebius.com/nvl-instance-group-id` rack domains;
-- at least 4 allocatable `nvidia.com/gpu`, 108 allocatable CPUs, and 720 GiB of
-  allocatable memory on every selected node;
-- the Nebius NVIDIA device plugin, rack-local static IMEX configuration, and
-  host paths `/dev/infiniband` and `/dev/nvidia-caps-imex-channels`;
-- permission to run privileged Pods and network access to pull
-  `nvcr.io/nvidia/nemo:26.06` and download the Hugging Face model.
+- 108 allocatable CPUs and 720 GiB of allocatable memory on every selected
+  node;
+- network access to pull `nvcr.io/nvidia/nemo:26.06` and download the Hugging
+  Face model.
 
-The workload requests and limits exactly four GPUs per Pod. CPU and memory are
-Burstable: each Pod requests 108 CPUs and 720 GiB and is limited to 112 CPUs
-and 760 GiB. If the VM shape differs, update every chosen workload manifest
-and the matching Queue quota in `00-config.yaml`.
+For static IMEX, also:
 
-## Install KAI Scheduler 0.17
+- at least 4 allocatable `nvidia.com/gpu` per node from the Nebius NVIDIA
+  device plugin;
+- rack-local static IMEX and the host paths `/dev/infiniband` and
+  `/dev/nvidia-caps-imex-channels`;
+- permission to run privileged Pods. To run without `privileged`, see
+  [Optional: static IMEX without privileged](../common/README.md#optional-static-imex-without-privileged).
 
-The production chart enables the PodGrouper required by the automatic segment
-examples. Install it directly with the pinned release tag:
+For DRA, also the NVIDIA DRA driver and Nebius DRANet, with the device classes
+`gpu.nvidia.com`, `ib.networking.nebius.ai`, and
+`compute-domain-default-channel.nvidia.com`. KAI 0.22 detects DRA on its own;
+the `--feature-gates=DynamicResourceAllocation=true` flags in KAI's DRA guide
+aren't needed.
+
+Each Pod gets four GPUs. CPU and memory are Burstable: each Pod requests 108
+CPUs and 720 GiB and is limited to 112 CPUs and 760 GiB. If the VM shape
+differs, update every chosen workload manifest and the matching Queue quota in
+`00-config.yaml`.
+
+## Install KAI Scheduler 0.22
+
+The chart enables the PodGrouper required by the automatic segment examples.
+Install it directly with the pinned release tag:
 
 ```bash
 helm install kai-scheduler \
   oci://ghcr.io/kai-scheduler/kai-scheduler/kai-scheduler \
-  --version v0.17.0 \
+  --version v0.22.0 \
   --namespace kai-scheduler \
   --create-namespace \
   --set podgrouper.enabled=true \
@@ -57,11 +88,14 @@ kubectl -n kai-scheduler wait deployment \
 kubectl -n kai-scheduler get deployments,pods
 ```
 
+The chart is public. If Helm reports `403 denied` from `ghcr.io`, a stale
+`ghcr.io` login is the usual cause; run `helm registry logout ghcr.io`.
+
 KAI's control plane uses the `kai-scheduler` namespace. Workloads must use a
 different namespace; all examples use `tas-kai`.
 
-The managed Nebius NVIDIA device plugin provides the `nvidia.com/gpu` resources
-used by these examples; do not install a second GPU device plugin.
+For static IMEX, the managed Nebius NVIDIA device plugin provides the
+`nvidia.com/gpu` resources; do not install a second GPU device plugin.
 
 ## Install the selected workload controller
 
@@ -71,13 +105,13 @@ Indexed Job example needs no controller beyond Kubernetes and KAI.
 
 ### PyTorchJob
 
-`10-pytorchjob.yaml` uses the legacy `kubeflow.org/v1` `PyTorchJob` API, so it
-requires Kubeflow Training Operator V1 rather than the Trainer V2 `TrainJob`
-API. Install the standalone stable controller to run this variant:
+The PyTorchJob examples use the legacy `kubeflow.org/v1` `PyTorchJob` API, so
+they require Kubeflow Training Operator V1 rather than the Trainer V2
+`TrainJob` API. Install the standalone stable controller:
 
 ```bash
 kubectl apply --server-side -k \
-  'github.com/kubeflow/training-operator.git/manifests/overlays/standalone?ref=v1.8.1'
+  'github.com/kubeflow/training-operator.git/manifests/overlays/standalone?ref=v1.9.4'
 kubectl -n kubeflow wait deployment/training-operator \
   --for=condition=Available \
   --timeout=5m
@@ -85,17 +119,17 @@ kubectl get crd pytorchjobs.kubeflow.org
 ```
 
 The Training Operator Python SDK is not required because this guide applies a
-YAML manifest directly.
+YAML manifest directly. The operator's webhook rejects a PyTorchJob without a
+container named `pytorch`, so the training container has that name.
 
 ### LeaderWorkerSet
 
-`11-leaderworkerset.yaml` uses the stable
-`leaderworkerset.x-k8s.io/v1` API. Install LeaderWorkerSet 0.10.0 to run this
-variant:
+The LeaderWorkerSet examples use the stable `leaderworkerset.x-k8s.io/v1` API.
+Install LeaderWorkerSet 1.1.0:
 
 ```bash
 kubectl apply --server-side \
-  -f https://github.com/kubernetes-sigs/lws/releases/download/v0.10.0/manifests.yaml
+  -f https://github.com/kubernetes-sigs/lws/releases/download/v1.1.0/manifests.yaml
 kubectl -n lws-system wait deployment/lws-controller-manager \
   --for=condition=Available \
   --timeout=5m
@@ -106,7 +140,7 @@ kubectl get crd leaderworkersets.leaderworkerset.x-k8s.io
 
 KAI installs `Topology` in the `kai.scheduler` API group. `PodGroup` and
 `Queue` remain in `scheduling.run.ai`; checking
-`topologies.scheduling.run.ai` is therefore incorrect for KAI 0.17.
+`topologies.scheduling.run.ai` is therefore incorrect for KAI 0.22.
 
 ```bash
 kubectl get crd \
@@ -121,9 +155,9 @@ kubectl get nodes -l node.kubernetes.io/instance-type=gpu-gb300 \
   -o 'custom-columns=NAME:.metadata.name,GPUS:.status.allocatable.nvidia\.com/gpu,CPU:.status.allocatable.cpu,MEMORY:.status.allocatable.memory'
 ```
 
-Every eligible node must have both Nebius topology labels. Static IMEX means
-these examples do not require a DRA driver, `ResourceClaimTemplate`, or
-per-Pod `ResourceClaim`.
+Every eligible node must have both Nebius topology labels. For static IMEX,
+`GPUS` must be at least 4 on every node. For DRA it is `<none>`; run the DRA
+checks in [Before submitting](../README.md#before-submitting) instead.
 
 ## Configure KAI topology and queue
 
@@ -131,7 +165,7 @@ KAI does not need a separate label-discovery controller for this setup. The
 `Topology` object in `00-config.yaml` tells the scheduler to read, in order,
 `gpu-cluster-id`, `nvl-instance-group-id`, and hostname directly from each
 node. The same file creates the dedicated workload namespace and a Queue with
-quota for the entire 128-GPU job.
+quota for the entire 128-GPU job. Both variants use it.
 
 KAI represents Queue CPU in millicores and memory in decimal megabytes. The
 provided quota is the 32-Pod request total: 3,456,000 millicores,
@@ -152,13 +186,23 @@ manifests already select `schedulerName: kai-scheduler` and the
 `gb300-tas-kai` Queue.
 
 Create the shared launcher and Hugging Face token once before running any
-variant:
+example:
 
 ```bash
 kubectl -n tas-kai create secret generic hf-token \
   --from-literal=HF_TOKEN='...'
 kubectl -n tas-kai apply -f ../common/megatron-scripts.yaml
 ```
+
+For DRA, also create the claim templates and IMEX domain once. All three DRA
+examples share them:
+
+```bash
+kubectl -n tas-kai apply -f ../common/dra-devices.yaml
+```
+
+The commands below use the static IMEX manifests. For DRA, use the `-dra.yaml`
+file with the same number instead.
 
 ## PyTorchJob with automatic segments
 
@@ -210,7 +254,7 @@ kubectl delete -f 12-indexedjob.yaml --ignore-not-found
 
 ## Verify placement
 
-For any variant, verify the actual placement against the node labels:
+For any example, verify the actual placement against the node labels:
 
 ```bash
 kubectl -n tas-kai get pods \
@@ -219,6 +263,16 @@ kubectl get nodes \
   -L topology.nebius.com/gpu-cluster-id \
   -L topology.nebius.com/nvl-instance-group-id
 kubectl -n tas-kai get podgroups -o yaml
+```
+
+For DRA, also check the IMEX daemons. The `ComputeDomain` status reads `Ready`
+even when no daemon runs, so count Ready daemons per NVLink clique instead.
+Expect two lines, 16 Ready daemons each:
+
+```bash
+kubectl -n tas-kai get computedomains.resource.nvidia.com megatron-tas \
+  -o jsonpath='{range .status.nodes[*]}{.cliqueID} {.status}{"\n"}{end}' |
+  sort | uniq -c
 ```
 
 KAI treats each generated segment as a topology-constrained subgroup. Always
@@ -232,9 +286,8 @@ scheduler objects. This does not uninstall KAI, Training Operator, or
 LeaderWorkerSet.
 
 ```bash
-kubectl delete -f 10-pytorchjob.yaml --ignore-not-found
-kubectl delete -f 11-leaderworkerset.yaml --ignore-not-found
-kubectl delete -f 12-indexedjob.yaml --ignore-not-found
+for f in 1[0-2]-*.yaml; do kubectl delete -f "$f" --ignore-not-found; done
+kubectl -n tas-kai delete -f ../common/dra-devices.yaml --ignore-not-found
 kubectl -n tas-kai delete configmap megatron-tas-scripts --ignore-not-found
 kubectl -n tas-kai delete secret hf-token --ignore-not-found
 kubectl delete -f 00-config.yaml --ignore-not-found
@@ -246,18 +299,29 @@ kubectl delete -f 00-config.yaml --ignore-not-found
 helm uninstall kai-scheduler --namespace kai-scheduler
 ```
 
+Helm keeps KAI's CRDs, the `default` `SchedulingShard`, and the
+`kai-resource-reservation` namespace. If you aren't moving on to Run:ai, which
+reuses them, delete them and the `kai-scheduler` namespace:
+
+```bash
+kubectl get crd -o name | grep -E '\.kai\.scheduler$|\.scheduling\.run\.ai$' |
+  xargs kubectl delete
+kubectl delete namespace kai-scheduler kai-resource-reservation
+```
+
 Remove the optional controllers that you installed for these examples:
 
 ```bash
 kubectl delete -k \
-  'github.com/kubeflow/training-operator.git/manifests/overlays/standalone?ref=v1.8.1'
+  'github.com/kubeflow/training-operator.git/manifests/overlays/standalone?ref=v1.9.4'
 kubectl delete \
-  -f https://github.com/kubernetes-sigs/lws/releases/download/v0.10.0/manifests.yaml
+  -f https://github.com/kubernetes-sigs/lws/releases/download/v1.1.0/manifests.yaml
 ```
 
 References: [KAI installation](https://github.com/kai-scheduler/KAI-Scheduler#installation),
-[KAI 0.17 release](https://github.com/kai-scheduler/KAI-Scheduler/releases/tag/v0.17.0),
-[KAI segments](https://github.com/kai-scheduler/KAI-Scheduler/blob/main/docs/topology/segments.md),
-[KAI multilevel topology](https://github.com/kai-scheduler/KAI-Scheduler/blob/main/docs/topology/multilevel.md),
+[KAI 0.22 release](https://github.com/kai-scheduler/KAI-Scheduler/releases/tag/v0.22.0),
+[KAI segments](https://github.com/kai-scheduler/KAI-Scheduler/blob/v0.22.0/docs/topology/segments.md),
+[KAI multilevel topology](https://github.com/kai-scheduler/KAI-Scheduler/blob/v0.22.0/docs/topology/multilevel.md),
+[KAI DRA](https://github.com/kai-scheduler/KAI-Scheduler/blob/v0.22.0/docs/dra/README.md),
 [Training Operator V1 installation](https://www.kubeflow.org/docs/components/trainer/legacy-v1/installation/),
 and [LeaderWorkerSet installation](https://lws.sigs.k8s.io/docs/installation/).

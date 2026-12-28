@@ -1,0 +1,9 @@
+# Add to helm-values.yaml when the Pods request rdma/ib:
+#   --values helm-values.yaml --values helm-values-rdma.yaml
+managerConfig:
+  structuredOverrides:
+    resources:
+      # rdma/ib from the RDMA shared device plugin is shared by all Pods on a
+      # node, so leave it out of quota.
+      excludeResourcePrefixes:
+        - rdma/
