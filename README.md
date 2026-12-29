@@ -16,7 +16,7 @@ To get started, first choose:
 | If you are using... | Start here |
 | --- | --- |
 | Nebius Soperator / Slurm cluster | [`slurm/`](./slurm/) |
-| Nebius Managed Kubernetes | [`volcano/`](./volcano/) and [`common/`](./common/) |
+| Nebius Managed Kubernetes | [`spot-training/`](./spot-training/), [`volcano/`](./volcano/) and [`common/`](./common/) |
 | SkyPilot | [`skypilot/`](./skypilot/) |
 | Run:ai | [`runai/`](./runai/) |
 
@@ -26,6 +26,7 @@ To get started, first choose:
 | --- | --- |
 | Assess whether a container stack is ready for Nebius GPU hardware | [`gpu-preflight/`](./gpu-preflight/) |
 | Verify your GPU environment works | [`skypilot/examples/basic-job.yaml`](./skypilot/examples/basic-job.yaml) or [`volcano/nccl-test-pytorch/`](./volcano/nccl-test-pytorch/) |
+| Queue training jobs on spot GPUs and resume from checkpoints | [`spot-training/`](./spot-training/) |
 | Run a simple distributed training example | [`slurm/hf-accelerate/`](./slurm/hf-accelerate/) |
 | Persist and recover Slurm training checkpoints | [`slurm/object-storage-checkpointing/`](./slurm/object-storage-checkpointing/) |
 | Use a generic PyTorch DDP training template | [`slurm/train-script/`](./slurm/train-script/) |
@@ -42,6 +43,7 @@ To get started, first choose:
 
 If you are new to this repository, start with the smallest working example for your platform:
 
+- **Spot GPUs**: [Train your model and resume after an interruption](./spot-training/)
 - **Slurm / Soperator**: [`slurm/hf-accelerate/`](./slurm/hf-accelerate/)
 - **Kubernetes**: [`common/shared-filesystem-mount/`](./common/shared-filesystem-mount/) then [`volcano/nccl-test-pytorch/`](./volcano/nccl-test-pytorch/)
 - **SkyPilot**: [`skypilot/examples/basic-job.yaml`](./skypilot/examples/basic-job.yaml)
@@ -68,7 +70,7 @@ Most recipes follow the same high-level flow:
 2. Configure storage and credentials
 3. Prepare the environment with `setup.sh` or a container image
 4. Download model weights and/or datasets
-5. Submit the job with `sbatch`, `kubectl apply`, `sky launch`, or `runai`
+5. Submit the job with the Kubeflow SDK, `sbatch`, `kubectl apply`, `sky launch`, or `runai`
 6. Monitor logs and metrics
 
 ## Repository Map
@@ -81,6 +83,7 @@ Most recipes follow the same high-level flow:
 - [`runai/`](./runai/) - Run:ai examples for distributed MPI / NCCL validation
 - [`skypilot/`](./skypilot/) - SkyPilot job examples for training, inference, storage, and migration
 - [`slurm/`](./slurm/) - Slurm / Soperator recipes for distributed training, durable checkpoint recovery, fine-tuning, and RLHF
+- [`spot-training/`](./spot-training/) - Resumable single-GPU training with Nebius Managed Kubernetes, Kueue and Kubeflow Trainer
 - [`volcano/`](./volcano/) - Volcano scheduler examples for Kubernetes batch workloads
 - [`workload-samples/`](./workload-samples/) - Supporting container build examples for selected workloads
 
@@ -123,6 +126,9 @@ Here’s a sneak peek of the recipes available in this cookbook:
   - Start with [`skypilot/examples/basic-job.yaml`](./skypilot/examples/basic-job.yaml) for SkyPilot
   - Start with [`slurm/hf-accelerate/`](./slurm/hf-accelerate/) for Slurm / Soperator
   - Start with [`volcano/nccl-test-pytorch/`](./volcano/nccl-test-pytorch/) for Kubernetes + Volcano
+
+- **I want training to resume after a preemption**
+  - [Run queued jobs on spot GPUs](./spot-training/) and verify recovery from a checkpoint
 
 - **I want to fine-tune a model**
   - Use [`slurm/torchtune/`](./slurm/torchtune/) for Slurm-based LLM fine-tuning

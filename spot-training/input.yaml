@@ -1,0 +1,32 @@
+# A single local dataset. Use a unique claim and Pod name on shared queues.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: lab-input
+spec:
+  storageClassName: compute-csi-default-sc
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 4Gi
+---
+# Delete this CPU Pod after upload. The independent claim stays for retries.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: upload-lab-input
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  activeDeadlineSeconds: 900
+  nodeSelector:
+    node.kubernetes.io/instance-type: cpu-d3
+  containers:
+    - name: upload
+      image: busybox:1.37
+      command: ["sleep", "900"]
+      volumeMounts:
+        - {name: data, mountPath: /input}
+  volumes:
+    - name: data
+      persistentVolumeClaim: {claimName: lab-input}
