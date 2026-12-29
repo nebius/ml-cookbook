@@ -33,8 +33,9 @@ block task distribution and `BlockAsNodeRank`, tasks 0-63 run on the first
 16-node segment and tasks 64-127 run on the second.
 
 The script uses Soperator's Pyxis/Enroot integration for `nvcr.io/nvidia/nemo:26.06`. Megatron Bridge receives the allocation's `SLURM_JOB_ACCOUNT` and
-`SLURM_JOB_PARTITION` values. Adjust memory, wall time, or container cache
-settings to match the target Slurm cluster.
+`SLURM_JOB_PARTITION` values. The job is exclusive and takes all of each
+node's memory with `--mem=0`. Adjust wall time or container cache settings to
+match the target Slurm cluster.
 
 See [Slurm topology](https://slurm.schedmd.com/topology.html),
 [running jobs on Soperator](https://docs.nebius.com/slurm-soperator/jobs), and

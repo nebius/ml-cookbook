@@ -4,7 +4,7 @@
 #SBATCH --ntasks-per-node=4
 #SBATCH --cpus-per-task=28
 #SBATCH --gpus-per-node=4
-#SBATCH --mem=760G
+#SBATCH --mem=0
 #SBATCH --time=06:00:00
 #SBATCH --segment=16
 #SBATCH --exclusive
@@ -41,7 +41,6 @@ srun \
       --model_recipe_name qwen3_235b_a22b \
       --cuda_graph_impl=transformer_engine \
       --cuda_graph_scope=moe_router,moe_preprocess \
-      --hf_token "${HF_TOKEN}" \
       --max_steps 50 \
       --compute_dtype fp8_mx \
       -tp 1 -pp 4 -vp 12 -cp 1 -ep 32 -et 1 \

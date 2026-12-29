@@ -183,15 +183,24 @@ kubectl delete -f 00-config.yaml --ignore-not-found
 
 ## Uninstall Volcano
 
+Uninstall Volcano only if nothing else in the cluster uses it.
+
 ```bash
 helm uninstall volcano --namespace volcano-system
+kubectl delete namespace volcano-system
 ```
 
-Helm keeps the `volcano-system` namespace and Volcano's CRDs, with the
-generated HyperNodes and the `default` and `root` queues. Delete them too:
+### Remove cluster-wide leftovers (dedicated clusters only)
+
+> [!WARNING]
+> Deleting a CRD deletes every custom resource of that kind in all namespaces.
+> Run this only on a cluster dedicated to these examples. On a shared cluster,
+> leave it to the cluster's administrators.
+
+Helm keeps Volcano's CRDs, with the generated HyperNodes and the `default` and
+`root` queues:
 
 ```bash
-kubectl delete namespace volcano-system
 kubectl get crd -o name | grep '\.volcano\.sh$' | xargs kubectl delete
 ```
 

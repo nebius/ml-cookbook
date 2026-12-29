@@ -205,3 +205,18 @@ For DRA, also confirm:
 Then continue with the [Kueue](kueue/README.md), [KAI](kai/README.md),
 [Volcano](volcano/README.md), [Run:ai](runai/README.md), or
 [Soperator](soperator/README.md) runbook.
+
+## Clean up
+
+Each Kubernetes runbook ends with cleanup steps of increasing scope:
+
+- **Clean up the example** deletes only what the example created: its
+  namespace, workload, and inputs, and its own `Topology` and queue objects.
+- **Uninstall** removes the scheduler and the other components the runbook
+  installed, from the whole cluster. Skip it, or parts of it, if other
+  workloads use those components.
+- **Remove cluster-wide leftovers (dedicated clusters only)** deletes the CRDs
+  and other cluster-scoped objects that Helm keeps. Deleting a CRD deletes
+  every custom resource of that kind in all namespaces, and the Run:ai steps
+  also clear finalizers by hand. Run these steps only on a cluster dedicated to
+  these examples.

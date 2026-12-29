@@ -398,8 +398,9 @@ namespace.
 
 ## Uninstall Run:ai
 
-Remove the cluster from the control plane, then uninstall both charts, as in
-Run:ai's [uninstall guide](https://github.com/dsx-ai-factory/run-ai/blob/3.0.33/docs/installation-and-configuration/installation/install-using-helm/uninstall.md):
+Uninstall Run:ai only if nothing else in the cluster uses it. Remove the
+cluster from the control plane, then uninstall both charts, as in Run:ai's
+[uninstall guide](https://github.com/dsx-ai-factory/run-ai/blob/3.0.33/docs/installation-and-configuration/installation/install-using-helm/uninstall.md):
 
 ```bash
 api -X DELETE "$RUNAI_URL/api/v1/clusters/$CLUSTER_ID"
@@ -409,12 +410,63 @@ helm uninstall runai-backend --namespace runai-backend
 
 This leaves Run:ai's webhooks, CRDs, custom resources with finalizers,
 PriorityClasses, ClusterRoles, and namespaces in the cluster. The webhooks fail
-closed and their Services are gone. Afterwards, Pods, Deployments, Jobs, and
-StatefulSets can't be created in namespaces labeled `runai/queue`, such as
-`runai-gb300-tas`, and Run:ai objects can't be created or deleted. Remove the
-webhooks first, then clear the finalizers that Run:ai's controllers would have
-removed, and delete the rest. The CRD list includes KAI's CRDs, which Run:ai
-installs too:
+closed and their Services are gone: until you remove them in
+[Remove cluster-wide leftovers](#remove-cluster-wide-leftovers-dedicated-clusters-only),
+Pods, Deployments, Jobs, and StatefulSets can't be created in namespaces
+labeled `runai/queue`, such as `runai-gb300-tas`, and Run:ai objects can't be
+created or deleted.
+
+Remove the prerequisites that you installed for this example, and the node
+labels. Skip any component that other workloads use. The Training Operator
+manifests include its CRDs, so deleting them also deletes every `PyTorchJob` in
+the cluster. Delete this release's Prometheus and Alertmanager objects while
+the Prometheus Operator still runs. If Helm deletes them together with the
+operator, their finalizers stay and the `monitoring` namespace never finishes
+deleting:
+
+```bash
+kubectl delete -k \
+  'github.com/kubeflow/training-operator.git/manifests/overlays/standalone?ref=v1.9.4'
+helm uninstall dcgm-exporter --namespace gpu-operator
+kubectl -n monitoring delete \
+  prometheuses.monitoring.coreos.com,alertmanagers.monitoring.coreos.com \
+  -l app.kubernetes.io/instance=prometheus
+helm uninstall prometheus --namespace monitoring
+kubectl -n kube-system delete service prometheus-kube-prometheus-kubelet
+kubectl label node <cpu-node> node-role.kubernetes.io/runai-system-
+```
+
+The Prometheus Operator creates the kubelet Service in `kube-system` itself, so
+Helm doesn't remove it.
+
+If you created the `gpu-operator` and `monitoring` namespaces for this example,
+delete them:
+
+```bash
+kubectl delete namespace gpu-operator monitoring
+```
+
+For the [test-only setup](#test-only-setup-without-a-domain), also stop the
+port-forward and remove HAProxy:
+
+```bash
+kill %1
+helm uninstall haproxy --namespace haproxy-controller
+kubectl delete namespace haproxy-controller
+```
+
+### Remove cluster-wide leftovers (dedicated clusters only)
+
+> [!WARNING]
+> These steps delete CRDs, which deletes every custom resource of those kinds
+> in all namespaces, and clear finalizers by hand. Run them only on a cluster
+> dedicated to these examples. On a shared cluster, leave them to the
+> cluster's administrators.
+
+Remove Run:ai's webhooks first. Then clear the finalizers on Run:ai's custom
+resources: clearing finalizers by hand is normally a recovery step, but Run:ai's
+controllers, which would remove them, are already uninstalled. Then delete the
+rest. The CRD list includes KAI's CRDs, which Run:ai installs too:
 
 ```bash
 kubectl delete validatingwebhookconfigurations,mutatingwebhookconfigurations \
@@ -436,37 +488,12 @@ kubectl delete clusterrole -l run.ai/additional-workload-gvks-read=true
 kubectl delete namespace runai runai-backend runai-reservation runai-gb300-tas
 ```
 
-Remove the prerequisites and the node labels. Delete the Prometheus and
-Alertmanager objects while the Prometheus Operator still runs. If Helm deletes
-them together with the operator, their finalizers stay and the `monitoring`
-namespace never finishes deleting:
-
-```bash
-kubectl delete -k \
-  'github.com/kubeflow/training-operator.git/manifests/overlays/standalone?ref=v1.9.4'
-helm uninstall dcgm-exporter --namespace gpu-operator
-kubectl -n monitoring delete \
-  prometheuses.monitoring.coreos.com,alertmanagers.monitoring.coreos.com --all
-helm uninstall prometheus --namespace monitoring
-kubectl delete namespace gpu-operator monitoring
-kubectl label node <cpu-node> node-role.kubernetes.io/runai-system-
-```
-
-Helm keeps the Prometheus Operator CRDs. If nothing else in the cluster uses
-them, delete them:
+Helm keeps the Prometheus Operator CRDs and, for the test-only setup, HAProxy's
+CRDs. If nothing else in the cluster uses them, delete them:
 
 ```bash
 kubectl get crd -o name | grep '\.monitoring\.coreos\.com$' |
   xargs kubectl delete
-```
-
-For the [test-only setup](#test-only-setup-without-a-domain), also stop the
-port-forward and remove HAProxy and its CRDs:
-
-```bash
-kill %1
-helm uninstall haproxy --namespace haproxy-controller
-kubectl delete namespace haproxy-controller
 kubectl get crd -o name | grep '\.ingress\.v3\.haproxy\.org$' |
   xargs kubectl delete
 ```

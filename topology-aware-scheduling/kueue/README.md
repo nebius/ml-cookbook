@@ -202,6 +202,10 @@ kubectl delete -f 00-config.yaml --ignore-not-found
 
 ## Uninstall Kueue
 
+Uninstall Kueue only if nothing else in the cluster uses it. The chart manages
+Kueue's CRDs, so `helm uninstall` also deletes them, with every Kueue object in
+all namespaces:
+
 ```bash
 helm uninstall kueue --namespace kueue-system
 kubectl delete namespace kueue-system

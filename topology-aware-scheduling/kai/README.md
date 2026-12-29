@@ -294,27 +294,37 @@ kubectl delete -f 00-config.yaml --ignore-not-found
 
 ## Uninstall KAI and optional controllers
 
+Uninstall these only if nothing else in the cluster uses them.
+
 ```bash
 helm uninstall kai-scheduler --namespace kai-scheduler
-```
-
-Helm keeps KAI's CRDs, the `default` `SchedulingShard`, and the
-`kai-resource-reservation` namespace. If you aren't moving on to Run:ai, which
-reuses them, delete them and the `kai-scheduler` namespace:
-
-```bash
-kubectl get crd -o name | grep -E '\.kai\.scheduler$|\.scheduling\.run\.ai$' |
-  xargs kubectl delete
 kubectl delete namespace kai-scheduler kai-resource-reservation
 ```
 
-Remove the optional controllers that you installed for these examples:
+Remove the optional controllers that you installed for these examples. Their
+manifests include their CRDs, so this also deletes every `PyTorchJob` or
+`LeaderWorkerSet` in the cluster:
 
 ```bash
 kubectl delete -k \
   'github.com/kubeflow/training-operator.git/manifests/overlays/standalone?ref=v1.9.4'
 kubectl delete \
   -f https://github.com/kubernetes-sigs/lws/releases/download/v1.1.0/manifests.yaml
+```
+
+### Remove cluster-wide leftovers (dedicated clusters only)
+
+> [!WARNING]
+> Deleting a CRD deletes every custom resource of that kind in all namespaces.
+> Run this only on a cluster dedicated to these examples. On a shared cluster,
+> leave it to the cluster's administrators.
+
+Helm keeps KAI's CRDs and the `default` `SchedulingShard`. Skip this if you're
+moving on to Run:ai, which reuses them:
+
+```bash
+kubectl get crd -o name | grep -E '\.kai\.scheduler$|\.scheduling\.run\.ai$' |
+  xargs kubectl delete
 ```
 
 References: [KAI installation](https://github.com/kai-scheduler/KAI-Scheduler#installation),
