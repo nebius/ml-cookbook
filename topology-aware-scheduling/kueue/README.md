@@ -9,7 +9,7 @@ node group; see [Static IMEX or DRA](../README.md#static-imex-or-dra).
 
 | | Static IMEX | DRA |
 | --- | --- | --- |
-| Helm values | `helm-values.yaml`, plus `helm-values-rdma.yaml` for the [unprivileged option](../common/README.md#optional-static-imex-without-privileged) | `helm-values.yaml` and `helm-values-dra.yaml` |
+| Helm values | `helm-values.yaml` | `helm-values.yaml` and `helm-values-dra.yaml` |
 | Workload | `10-training.yaml` | `../common/dra-devices.yaml`, then `10-training-dra.yaml` |
 
 ## Requirements
@@ -29,10 +29,9 @@ For static IMEX, also:
 
 - at least 4 allocatable `nvidia.com/gpu` per node from the Nebius NVIDIA
   device plugin;
-- rack-local static IMEX and the host paths `/dev/infiniband` and
-  `/dev/nvidia-caps-imex-channels`;
-- permission to run privileged Pods. To run without `privileged`, see
-  [Optional: static IMEX without privileged](../common/README.md#optional-static-imex-without-privileged).
+- rack-local static IMEX, with the InfiniBand and IMEX channel devices that
+  [Before submitting](../README.md#before-submitting) checks for;
+- permission to run Pods with the `IPC_LOCK` capability.
 
 For DRA, also:
 
@@ -67,12 +66,6 @@ helm install kueue oci://registry.k8s.io/kueue/charts/kueue \
   --wait \
   --timeout 5m
 ```
-
-If the Pods request `rdma/ib`, as in
-[Optional: static IMEX without privileged](../common/README.md#optional-static-imex-without-privileged),
-add `--values helm-values-rdma.yaml`. It leaves `rdma/` resources out of
-quota; without it, Kueue rejects the workload with
-`resource rdma/ib unavailable in ClusterQueue`.
 
 For DRA, add `helm-values-dra.yaml`. It enables the two alpha gates, charges
 `gpu.nvidia.com` claims to the `nvidia.com/gpu` quota, and leaves the

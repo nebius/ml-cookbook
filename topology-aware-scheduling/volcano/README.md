@@ -15,10 +15,10 @@ this workload on DRA node groups; see [DRA is not supported](#dra-is-not-support
   `gpu-cluster-id`, with two usable `nvl-instance-group-id` rack domains;
 - at least 4 allocatable `nvidia.com/gpu`, 108 allocatable CPUs, and 720 GiB of
   allocatable memory on every selected node;
-- the Nebius NVIDIA device plugin, rack-local static IMEX configuration, and
-  host paths `/dev/infiniband` and `/dev/nvidia-caps-imex-channels`;
-- permission to run privileged Pods. To run without `privileged`, see
-  [Optional: static IMEX without privileged](../common/README.md#optional-static-imex-without-privileged);
+- the Nebius NVIDIA device plugin and rack-local static IMEX, with the
+  InfiniBand and IMEX channel devices that
+  [Before submitting](../README.md#before-submitting) checks for;
+- permission to run Pods with the `IPC_LOCK` capability;
 - network access to pull `nvcr.io/nvidia/nemo:26.06` and download the Hugging
   Face model.
 

@@ -84,6 +84,8 @@ spec:
                 value: "20"
               - name: NCCL_MNNVL_ENABLE
                 value: "1"
+              - name: NVIDIA_IMEX_CHANNELS
+                value: "0"
               - name: NCCL_DEBUG
                 value: INFO
               - name: NCCL_DEBUG_SUBSYS
@@ -98,22 +100,16 @@ spec:
                 cpu: "112"
                 memory: 760Gi
             securityContext:
-              privileged: true
               runAsUser: 0
               capabilities:
                 add:
                   - IPC_LOCK
-                  - SYS_RESOURCE
             volumeMounts:
               - name: scripts
                 mountPath: /opt/tas
                 readOnly: true
               - name: dshm
                 mountPath: /dev/shm
-              - name: infiniband
-                mountPath: /dev/infiniband
-              - name: imex-channels
-                mountPath: /dev/nvidia-caps-imex-channels
         volumes:
           - name: scripts
             configMap:
@@ -123,14 +119,6 @@ spec:
             emptyDir:
               medium: Memory
               sizeLimit: 64Gi
-          - name: infiniband
-            hostPath:
-              path: /dev/infiniband
-              type: Directory
-          - name: imex-channels
-            hostPath:
-              path: /dev/nvidia-caps-imex-channels
-              type: Directory
     workerTemplate:
       metadata:
         labels:
@@ -200,6 +188,8 @@ spec:
                 value: "20"
               - name: NCCL_MNNVL_ENABLE
                 value: "1"
+              - name: NVIDIA_IMEX_CHANNELS
+                value: "0"
               - name: NCCL_DEBUG
                 value: INFO
               - name: NCCL_DEBUG_SUBSYS
@@ -214,22 +204,16 @@ spec:
                 cpu: "112"
                 memory: 760Gi
             securityContext:
-              privileged: true
               runAsUser: 0
               capabilities:
                 add:
                   - IPC_LOCK
-                  - SYS_RESOURCE
             volumeMounts:
               - name: scripts
                 mountPath: /opt/tas
                 readOnly: true
               - name: dshm
                 mountPath: /dev/shm
-              - name: infiniband
-                mountPath: /dev/infiniband
-              - name: imex-channels
-                mountPath: /dev/nvidia-caps-imex-channels
         volumes:
           - name: scripts
             configMap:
@@ -239,11 +223,3 @@ spec:
             emptyDir:
               medium: Memory
               sizeLimit: 64Gi
-          - name: infiniband
-            hostPath:
-              path: /dev/infiniband
-              type: Directory
-          - name: imex-channels
-            hostPath:
-              path: /dev/nvidia-caps-imex-channels
-              type: Directory

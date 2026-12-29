@@ -47,122 +47,27 @@ smaller Pods, note that DRA can't pair a GPU with its nearest NIC by attribute:
 they share a NUMA node but never a PCIe root, and the GPU driver publishes no
 NUMA attribute.
 
-## Optional: static IMEX without privileged
+## Static IMEX without privileged
 
-The static IMEX manifests run `privileged` because they mount
-`/dev/infiniband` and `/dev/nvidia-caps-imex-channels` from the host. Without
-`privileged`, the files appear in the container but its device cgroup denies
-opening them. To drop `privileged`, let device plugins add the devices instead:
+The static IMEX manifests run unprivileged, with only the `IPC_LOCK`
+capability, and mount nothing from the host. The NVIDIA container toolkit adds
+the devices to every container that requests `nvidia.com/gpu`:
 
-- InfiniBand: the [RDMA shared device plugin](https://github.com/Mellanox/k8s-rdma-shared-dev-plugin)
-  advertises `rdma/ib` on each node. A Pod that requests one unit gets
-  `rdma_cm` and the `uverbs` and `umad` devices of all four InfiniBand HCAs.
-  A unit is a share of the HCAs, not one HCA, so requesting more gives the Pod
-  nothing extra.
-- IMEX: the environment variable `NVIDIA_IMEX_CHANNELS=0` asks the NVIDIA
-  container toolkit to add `channel0` to a container that requests GPUs.
+- InfiniBand: `rdma_cm` and every `/dev/infiniband/uverbs*` device. On Nebius
+  GPU nodes the NVIDIA device plugin runs with `MOFED_ENABLED=true`, which tells
+  the toolkit to add them.
+- IMEX: `/dev/nvidia-caps-imex-channels/channel0`. The manifests set
+  `NVIDIA_IMEX_CHANNELS=0` to ask the toolkit for it.
 
-The Pods keep `IPC_LOCK`. Their locked-memory limit is 8 MiB, and without the
-capability NCCL fails with `Call to ibv_reg_mr failed`. The plugin itself still
-runs `privileged`, but as one DaemonSet in `kube-system` rather than in every
-training Pod.
+A host path mount of these devices doesn't work without `privileged`: the
+files appear, but the container's device cgroup denies opening them.
 
-On Nebius node groups, the NVIDIA device plugin also adds `rdma_cm` and every
-`uverbs` device to GPU Pods, because it runs with `MOFED_ENABLED=true`. The RDMA
-plugin makes InfiniBand an explicit request that doesn't depend on that
-setting.
+`IPC_LOCK` is still required. The container's locked-memory limit is 8 MiB, and
+without the capability NCCL fails with `Call to ibv_reg_mr failed` and
+`ibv_create_cq failed with error Cannot allocate memory`.
 
-### Install the RDMA shared device plugin
-
-[`rdma-shared-device-plugin.yaml`](rdma-shared-device-plugin.yaml) runs release
-v1.5.4 on the GB300 nodes. It selects HCAs by the `infiniband` link type, so the
-node's Ethernet NIC is left out. From a runbook directory:
-
-```bash
-kubectl apply -f ../common/rdma-shared-device-plugin.yaml
-kubectl -n kube-system rollout status daemonset/rdma-shared-dp-ds --timeout=5m
-kubectl get nodes -l node.kubernetes.io/instance-type=gpu-gb300 \
-  -o 'custom-columns=NAME:.metadata.name,RDMA:.status.allocatable.rdma/ib'
-```
-
-Every GB300 node must show `64`, the number of Pods that can share its HCAs. If
-the NVIDIA Network Operator in your cluster runs this plugin through
-`rdmaSharedDevicePlugin` in its `NicClusterPolicy`, use that instead with the
-same selector. Don't run both.
-
-Check that an unprivileged GPU Pod gets the devices:
-
-```bash
-kubectl run tas-device-check --restart=Never --image=ubuntu:24.04 \
-  --overrides='{"spec":{"containers":[{"name":"tas-device-check",
-    "image":"ubuntu:24.04",
-    "command":["ls","/dev/infiniband","/dev/nvidia-caps-imex-channels"],
-    "env":[{"name":"NVIDIA_IMEX_CHANNELS","value":"0"}],
-    "resources":{"limits":{"nvidia.com/gpu":"4","rdma/ib":"1"}}}]}}'
-kubectl wait --for=jsonpath='{.status.phase}'=Succeeded \
-  pod/tas-device-check --timeout=120s
-kubectl logs tas-device-check
-kubectl delete pod tas-device-check
-```
-
-It must list `rdma_cm`, `umad0` to `umad3`, `uverbs0` to `uverbs3`, and
-`channel0`. On Nebius it also lists `uverbs4`, the Ethernet NIC's device, added
-by the NVIDIA device plugin. NCCL doesn't use it.
-
-### Change the manifest
-
-Make these changes to each Pod template of the static IMEX manifest you run.
-The Kueue, Volcano, and KAI PyTorchJob examples have one template; the KAI
-LeaderWorkerSet and Indexed Job examples have two.
-
-1. In `securityContext`, delete `privileged: true` and `SYS_RESOURCE`.
-2. Delete the `infiniband` and `imex-channels` entries from `volumeMounts` and
-   `volumes`.
-3. Add `rdma/ib: "1"` to `resources.requests` and `resources.limits`.
-4. Add the `NVIDIA_IMEX_CHANNELS` variable.
-
-The changed parts of the container:
-
-```yaml
-env:
-  # ... the existing variables ...
-  - name: NVIDIA_IMEX_CHANNELS
-    value: "0"
-resources:
-  requests:
-    nvidia.com/gpu: "4"
-    rdma/ib: "1"
-    # ... cpu and memory unchanged ...
-  limits:
-    nvidia.com/gpu: "4"
-    rdma/ib: "1"
-    # ... cpu and memory unchanged ...
-securityContext:
-  runAsUser: 0
-  capabilities:
-    add:
-      - IPC_LOCK
-volumeMounts:
-  - name: scripts
-    mountPath: /opt/tas
-    readOnly: true
-  - name: dshm
-    mountPath: /dev/shm
-```
-
-Kueue rejects a workload that requests a resource its ClusterQueue doesn't
-cover, with `resource rdma/ib unavailable in ClusterQueue`. Install Kueue with
-[`helm-values-rdma.yaml`](../kueue/helm-values-rdma.yaml) as well, which leaves
-`rdma/` resources out of quota. Volcano and KAI need no change.
-
-### Remove the plugin
-
-```bash
-kubectl delete -f ../common/rdma-shared-device-plugin.yaml
-```
-
-Nodes keep reporting `rdma/ib`, at `0` after about five minutes, until the
-kubelet restarts.
+To confirm that your nodes add the devices, run the static IMEX device check in
+[Before submitting](../README.md#before-submitting).
 
 ## DRA devices
 
@@ -176,10 +81,9 @@ kubectl -n <workload-namespace> apply -f ../common/dra-devices.yaml
 ```
 
 A DRA manifest differs from its static IMEX twin only in device access. It
-drops the `nvidia.com/gpu` requests, `privileged`, `SYS_RESOURCE`, and the
-`/dev/infiniband` and `/dev/nvidia-caps-imex-channels` host paths, and adds the
-`devices` and `imex-channel` claims. Keep the pairs in sync when you edit a
-manifest.
+drops the `nvidia.com/gpu` requests and the `NVIDIA_IMEX_CHANNELS` variable,
+and adds the `devices` and `imex-channel` claims. Keep the pairs in sync when
+you edit a manifest.
 
 The DRA manifests never name the `ComputeDomain` itself. The NVIDIA DRA driver
 creates a `ResourceClaimTemplate` called `megatron-tas-imex-channel` from it, and

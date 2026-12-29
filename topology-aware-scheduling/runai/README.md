@@ -41,10 +41,9 @@ one, make the same change in `../kai/`.
   Face model.
 
 For static IMEX, also: four allocatable `nvidia.com/gpu` per node from the
-Nebius NVIDIA device plugin, rack-local static IMEX, the host paths
-`/dev/infiniband` and `/dev/nvidia-caps-imex-channels`, and permission to run
-privileged Pods. To run without `privileged`, see
-[Optional: static IMEX without privileged](../common/README.md#optional-static-imex-without-privileged).
+Nebius NVIDIA device plugin, rack-local static IMEX with the InfiniBand and
+IMEX channel devices that [Before submitting](../README.md#before-submitting)
+checks for, and permission to run Pods with the `IPC_LOCK` capability.
 
 For DRA, also: the NVIDIA DRA driver and Nebius DRANet, with the device classes
 `gpu.nvidia.com`, `ib.networking.nebius.ai`, and

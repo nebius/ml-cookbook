@@ -49,10 +49,9 @@ For static IMEX, also:
 
 - at least 4 allocatable `nvidia.com/gpu` per node from the Nebius NVIDIA
   device plugin;
-- rack-local static IMEX and the host paths `/dev/infiniband` and
-  `/dev/nvidia-caps-imex-channels`;
-- permission to run privileged Pods. To run without `privileged`, see
-  [Optional: static IMEX without privileged](../common/README.md#optional-static-imex-without-privileged).
+- rack-local static IMEX, with the InfiniBand and IMEX channel devices that
+  [Before submitting](../README.md#before-submitting) checks for;
+- permission to run Pods with the `IPC_LOCK` capability.
 
 For DRA, also the NVIDIA DRA driver and Nebius DRANet, with the device classes
 `gpu.nvidia.com`, `ib.networking.nebius.ai`, and

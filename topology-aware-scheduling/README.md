@@ -78,9 +78,9 @@ each. The pair differs only in device access; placement is identical.
 | | Static IMEX | [DRA](https://docs.nebius.com/kubernetes/gpu/dynamic-resource-allocation) |
 | --- | --- | --- |
 | GPUs | `nvidia.com/gpu: 4` from the NVIDIA device plugin | Claim for 4 devices of class `gpu.nvidia.com` |
-| InfiniBand | Host `/dev/infiniband` | Claim for 4 devices of class `ib.networking.nebius.ai` |
-| IMEX | Host `nvidia-imex` service, one domain per rack | `ComputeDomain` channel; the DRA driver starts IMEX daemons for the job |
-| Container privileges | `privileged`, `IPC_LOCK`, `SYS_RESOURCE`; `IPC_LOCK` only with the [RDMA shared device plugin](common/README.md#optional-static-imex-without-privileged) | `IPC_LOCK` only |
+| InfiniBand | Added with the GPUs by the NVIDIA device plugin | Claim for 4 devices of class `ib.networking.nebius.ai` |
+| IMEX | Host `nvidia-imex` service, one domain per rack; channel 0 through `NVIDIA_IMEX_CHANNELS=0` | `ComputeDomain` channel; the DRA driver starts IMEX daemons for the job |
+| Container privileges | `IPC_LOCK` only ([details](common/README.md#static-imex-without-privileged)) | `IPC_LOCK` only |
 | Manifests | `*.yaml` | `*-dra.yaml`, after [`common/dra-devices.yaml`](common/dra-devices.yaml) |
 
 Check which one your nodes use:
@@ -98,7 +98,7 @@ configuration stays Pending.
 
 Don't mix the two. The channel device
 `/dev/nvidia-caps-imex-channels/channel0` exists on DRA nodes too, but the
-host IMEX service is off. A Pod there that mounts that host path instead of
+host IMEX service is off. A Pod there that uses that channel instead of
 claiming a `ComputeDomain` channel gets no multi-node NVLink, and NCCL fails
 with `Cuda failure 801 'operation not supported'`.
 
@@ -161,7 +161,22 @@ Confirm all of the following:
 For static IMEX, also confirm:
 
 - the NVIDIA device plugin advertises four allocatable GPUs per selected node;
-- `/dev/infiniband` and `/dev/nvidia-caps-imex-channels` exist on the hosts;
+- an unprivileged GPU Pod gets the InfiniBand and IMEX channel devices:
+
+  ```bash
+  kubectl run tas-device-check --restart=Never --image=ubuntu:24.04 \
+    --overrides='{"spec":{"containers":[{"name":"tas-device-check",
+      "image":"ubuntu:24.04",
+      "command":["ls","/dev/infiniband","/dev/nvidia-caps-imex-channels"],
+      "env":[{"name":"NVIDIA_IMEX_CHANNELS","value":"0"}],
+      "resources":{"limits":{"nvidia.com/gpu":"4"}}}]}}'
+  kubectl wait --for=jsonpath='{.status.phase}'=Succeeded \
+    pod/tas-device-check --timeout=120s
+  kubectl logs tas-device-check
+  kubectl delete pod tas-device-check
+  ```
+
+  It must list `rdma_cm`, `uverbs0` to `uverbs4`, and `channel0`;
 - the host IMEX service is active. The channel path alone is not enough: DRA
   nodes have it too, with the service off. Check one node per rack:
 
