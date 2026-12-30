@@ -1,0 +1,18 @@
+# Add to helm-values.yaml for DRA node groups:
+#   --values helm-values.yaml --values helm-values-dra.yaml
+managerConfig:
+  structuredOverrides:
+    featureGates:
+      # Alpha: TAS checks each node's free DRA devices, not only its allocatable.
+      KueueDRADeviceFeasibility: true
+      # Alpha: allows the companion classes listed below without quota.
+      KueueDRAExcludeDeviceClasses: true
+    resources:
+      # GPU claims are charged to the nvidia.com/gpu quota in 00-config.yaml.
+      deviceClassMappings:
+        - name: nvidia.com/gpu
+          deviceClassNames:
+            - gpu.nvidia.com
+      excludeDeviceClassNames:
+        - ib.networking.nebius.ai
+        - compute-domain-default-channel.nvidia.com

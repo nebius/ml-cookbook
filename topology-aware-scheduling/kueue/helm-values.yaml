@@ -1,0 +1,10 @@
+# TopologyAwareScheduling and TASMultiLayerTopology are on by default in 0.21.
+managerConfig:
+  structuredOverrides:
+    integrations:
+      frameworks:
+        - batch/job
+    waitForPodsReady:
+      timeout: 10m
+      recoveryTimeout: 5m
+      blockAdmission: true

@@ -1,0 +1,37 @@
+# Devices for the DRA variants. Apply to the workload namespace before the Pods.
+#
+# One claim per Pod: all four GPUs and all four InfiniBand interfaces of a GB300
+# node. The Pod owns the whole node, so GPU-to-NIC alignment needs no constraint.
+apiVersion: resource.k8s.io/v1
+kind: ResourceClaimTemplate
+metadata:
+  name: gb300-node
+spec:
+  spec:
+    devices:
+      requests:
+        - name: gpus
+          exactly:
+            deviceClassName: gpu.nvidia.com
+            allocationMode: ExactCount
+            count: 4
+        - name: ib
+          exactly:
+            deviceClassName: ib.networking.nebius.ai
+            allocationMode: ExactCount
+            count: 4
+---
+# Pods never reference the ComputeDomain by name. The NVIDIA DRA driver creates
+# the ResourceClaimTemplate named in spec.channel, and the *-dra.yaml manifests
+# claim that template as imex-channel. On every node that runs such a Pod, the
+# driver starts an IMEX daemon, which replaces the host's nvidia-imex service,
+# and stops it afterwards. One ComputeDomain can cover both racks: daemons peer
+# only with nodes that have the same nvidia.com/gpu.clique.
+apiVersion: resource.nvidia.com/v1beta1
+kind: ComputeDomain
+metadata:
+  name: megatron-tas
+spec:
+  channel:
+    resourceClaimTemplate:
+      name: megatron-tas-imex-channel
